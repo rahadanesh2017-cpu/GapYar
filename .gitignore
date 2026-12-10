@@ -1,0 +1,36 @@
+# Dependencies
+server/node_modules/
+
+# Bundled binaries and portable toolchain (distributed in Releases)
+bin/
+bin-*/
+.tools/
+
+# Large model files (distributed in Releases)
+models/
+runtime/
+
+# User data: database, uploads, exports, generated config
+data/
+
+# Local secrets
+Admin.txt
+
+# Scratch / backups
+data-test/
+data-backup/
+
+# Logs and OS files
+*.log
+*.out
+Thumbs.db
+desktop.ini
+
+# Launcher build intermediates
+launcher/*.res
+launcher/*.o
+
+# Release archives
+*.7z
+*.zip
+*.zip.00*
