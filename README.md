@@ -84,4 +84,4 @@ public/         رابط کاربری
 
 ## نویسنده
 
-Mr Nemati — Rahadanesh2017@gmail.com
+Mr.Nemati — Rahadanesh2017@gmail.com
