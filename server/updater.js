@@ -7,7 +7,7 @@ function parseVersion(v) {
   return String(v).replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
 }
 
-function isNewer(a, b) {
+export function isNewerVersion(a, b) {
   const va = parseVersion(a);
   const vb = parseVersion(b);
   for (let i = 0; i < Math.max(va.length, vb.length); i++) {
@@ -30,7 +30,7 @@ export async function checkForUpdates() {
     return {
       current: CURRENT_VERSION,
       latest,
-      hasUpdate: isNewer(latest, CURRENT_VERSION),
+      hasUpdate: isNewerVersion(latest, CURRENT_VERSION),
       name: release.name || '',
       htmlUrl: release.html_url || '',
       notes: String(release.body || '').slice(0, 500),
