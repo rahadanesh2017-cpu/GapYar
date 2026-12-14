@@ -8,7 +8,7 @@
 #endif
 
 #define MyAppName "GapYar"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "Morteza Nemati"
 #define MyAppExeName "GapYar.exe"
 
@@ -30,7 +30,6 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 SetupIconFile={#DIST_DIR}\ai.ico
 
 [Languages]
-Name: "persian"; MessagesFile: "compiler:Languages\Farsi.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
@@ -49,3 +48,5 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 
 [Code]
 // Optional: check for Node/llama runtime before install
+
+

@@ -34,3 +34,4 @@ launcher/*.o
 *.7z
 *.zip
 *.zip.00*
+installer/Output/
