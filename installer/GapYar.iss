@@ -23,6 +23,9 @@ DisableProgramGroupPage=yes
 OutputBaseFilename=GapYar-Setup-{#MyAppVersion}
 Compression=lzma
 SolidCompression=yes
+DiskSpanning=yes
+DiskSliceSize=max
+SlicesPerDisk=1
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=lowest
@@ -48,5 +51,6 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 
 [Code]
 // Optional: check for Node/llama runtime before install
+
 
 
