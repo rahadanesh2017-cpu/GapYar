@@ -194,6 +194,17 @@
           </div>
           <div class="hint">مسیر فایل GGUF یا پوشهٔ مدل را وارد کنید یا با پنجرهٔ ویندوز انتخاب کنید؛ فایل کپی نمی‌شود و مدل بلافاصله به فهرست اضافه می‌شود.</div>
         </details>
+        <details id="model-download-panel">
+          <summary>دانلود مدل از URL (HuggingFace و...)</summary>
+          <div id="model-download-row">
+            <input id="model-download-url" placeholder="https://huggingface.co/repo/resolve/main/model.gguf">
+          </div>
+          <div id="model-download-row2">
+            <input id="model-download-name" placeholder="model.gguf">
+            <button id="model-download-start" class="ghost-btn" type="button">دانلود</button>
+          </div>
+          <div id="model-download-status" class="hint"></div>
+        </details>
       </div>
       <div id="model-list"></div>
       <p class="muted small">مدل‌های Vision/Omni اگر mmproj در همان پوشه داشته باشند خودکار جفت می‌شوند؛ در غیر این صورت از کادر بالا انتخاب کنید. مدل‌های بزرگ روی CPU کند هستند.</p>

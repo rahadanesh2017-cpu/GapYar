@@ -1255,6 +1255,44 @@ async function saveConvThinking() {
   }
 }
 
+
+let downloadPoll = null;
+async function startModelDownload() {
+  const url = $('#model-download-url').value.trim();
+  const name = $('#model-download-name').value.trim();
+  if (!url || !name) { toast('آدرس و نام فایل را وارد کنید'); return; }
+  try {
+    const r = await api('/api/models/download', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, name }),
+    });
+    toast('دانلود شروع شد');
+    pollDownloads();
+  } catch (err) { alert(err.message); }
+}
+async function pollDownloads() {
+  if (downloadPoll) return;
+  downloadPoll = setInterval(async () => {
+    try {
+      const list = await api('/api/models/downloads');
+      const active = list.filter((d) => d.status === 'downloading');
+      const box = $('#model-download-status');
+      if (!active.length) {
+        const last = list[0];
+        if (last && last.status === 'done') box.innerHTML = '<span class="ok">دانلود تکمیل شد: ' + escapeHtml(last.name) + '</span>';
+        else if (last && last.status === 'error') box.innerHTML = '<span class="err">خطا: ' + escapeHtml(last.error) + '</span>';
+        clearInterval(downloadPoll); downloadPoll = null;
+        await loadModels(); renderModels();
+        return;
+      }
+      const d = active[0];
+      const pct = d.total ? Math.round(d.received / d.total * 100) : 0;
+      const mb = (d.received / 1048576).toFixed(1);
+      box.innerHTML = '<span class="spinner"></span> در حال دانلود ' + escapeHtml(d.name) + ': ' + mb + ' MB (' + pct + '%)';
+    } catch {}
+  }, 1500);
+}
+
 function renderModels() {
   if (!state.models) return;
   const m = state.models;
@@ -2471,6 +2509,7 @@ function init() {
     $('#shutdown-overlay').hidden = false;
   });
 
+  $('#model-download-start')?.addEventListener('click', startModelDownload);
   $('#settings-btn').addEventListener('click', () => openSettings('general'));
   $('#settings-close').addEventListener('click', () => { $('#settings-modal').hidden = true; });
   $('#settings-modal').addEventListener('click', (e) => { if (e.target.id === 'settings-modal') $('#settings-modal').hidden = true; });

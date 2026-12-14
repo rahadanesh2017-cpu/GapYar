@@ -1166,6 +1166,23 @@ async function route(req, res) {
     return json(res, 200, { ok: true });
   }
 
+  if (p === '/api/models/download' && req.method === 'POST') {
+    if (!adminOnly()) return;
+    const { startModelDownload } = await import('./modeldownloader.js');
+    const b = JSON.parse((await readBody(req, 65536)).toString('utf8'));
+    try {
+      const id = startModelDownload(b.url, b.name);
+      return json(res, 201, { id });
+    } catch (err) {
+      return json(res, 400, { error: String(err.message || err) });
+    }
+  }
+  if (p === '/api/models/downloads' && req.method === 'GET') {
+    if (!adminOnly()) return;
+    const { downloadStatus } = await import('./modeldownloader.js');
+    return json(res, 200, downloadStatus());
+  }
+
   if (p === '/api/documents' && req.method === 'GET') {
     const projectId = url.searchParams.get('project_id') || null;
     let rows;
