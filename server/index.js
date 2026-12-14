@@ -122,6 +122,17 @@ function ownedConv(id, userId) {
   return db.prepare('SELECT * FROM conversations WHERE id = ? AND user_id = ?').get(id, userId);
 }
 
+
+function canReadProject(projectId, userId) {
+  const own = db.prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?').get(projectId, userId);
+  if (own) return { project: own, access: 'owner' };
+  const shared = db.prepare(
+    'SELECT p.*, ps.role AS share_role FROM projects p JOIN project_shares ps ON ps.project_id = p.id WHERE p.id = ? AND ps.user_id = ?'
+  ).get(projectId, userId);
+  if (shared) return { project: shared, access: shared.share_role || 'viewer' };
+  return null;
+}
+
 function attachedDocIds(convId) {
   return db.prepare('SELECT doc_id FROM conversation_documents WHERE conv_id = ?').all(convId).map((r) => r.doc_id);
 }
@@ -470,8 +481,8 @@ async function streamChat(res, { conversationId, message, useRag, images, editMe
     let docWide = false;
     let docIds = attachedDocIds(conversationId);
     if (chatProjectId) {
-      const proj = db.prepare('SELECT id FROM projects WHERE id = ? AND user_id = ?').get(chatProjectId, conv.user_id);
-      if (proj) {
+      const access = canReadProject(chatProjectId, conv.user_id);
+      if (access) {
         docIds = db.prepare('SELECT doc_id FROM project_documents WHERE project_id = ?').all(chatProjectId).map((r) => r.doc_id);
       }
     }
@@ -821,6 +832,10 @@ async function route(req, res) {
     return json(res, 403, { error: 'درخواست از مبدأ نامعتبر رد شد' });
   }
 
+  if (p === '/api/health' && req.method === 'GET') {
+    const st = status();
+    return json(res, 200, { ok: true, version: APP_INFO.version, provider: st.provider, chatReady: st.chatReady, embedReady: st.embedReady, rerankReady: st.rerankReady });
+  }
   if (p.startsWith('/api/auth/')) return handleAuth(req, res, p);
 
   if (p === '/api/updates/check' && req.method === 'GET') {
@@ -1388,12 +1403,20 @@ async function route(req, res) {
 
   // ---------------- Projects ----------------
   if (p === '/api/projects' && req.method === 'GET') {
-    const rows = db.prepare(
+    const owned = db.prepare(
       'SELECT p.id, p.name, p.description, p.created_at, p.updated_at, ' +
-      '(SELECT COUNT(*) FROM project_documents pd WHERE pd.project_id = p.id) AS doc_count ' +
+      '(SELECT COUNT(*) FROM project_documents pd WHERE pd.project_id = p.id) AS doc_count, ' +
+      "'owner' AS access " +
       'FROM projects p WHERE p.user_id = ? ORDER BY p.updated_at DESC'
     ).all(user.id);
-    return json(res, 200, rows);
+    const shared = db.prepare(
+      'SELECT p.id, p.name, p.description, p.created_at, p.updated_at, ' +
+      '(SELECT COUNT(*) FROM project_documents pd WHERE pd.project_id = p.id) AS doc_count, ' +
+      "ps.role AS access, u.username AS owner_name " +
+      'FROM project_shares ps JOIN projects p ON p.id = ps.project_id JOIN users u ON u.id = p.user_id ' +
+      'WHERE ps.user_id = ? ORDER BY p.updated_at DESC'
+    ).all(user.id);
+    return json(res, 200, [...owned, ...shared]);
   }
   if (p === '/api/projects' && req.method === 'POST') {
     const body = JSON.parse((await readBody(req, 65536)).toString('utf8'));
@@ -1432,7 +1455,7 @@ async function route(req, res) {
   }
   if (p.match(/^\/api\/projects\/([\w-]+)\/documents$/) && req.method === 'GET') {
     const pid = p.match(/^\/api\/projects\/([\w-]+)\/documents$/)[1];
-    const proj = db.prepare('SELECT id FROM projects WHERE id = ? AND user_id = ?').get(pid, user.id);
+    const access = canReadProject(pid, user.id);
     if (!proj) return json(res, 404, { error: 'پروژه یافت نشد' });
     const rows = db.prepare(
       'SELECT d.id, d.name, d.ext, d.size, d.chunks, d.status, d.error, d.created_at ' +
@@ -1453,6 +1476,32 @@ async function route(req, res) {
     db.prepare('INSERT OR IGNORE INTO project_documents (project_id, doc_id) VALUES (?, ?)').run(pid, docId);
     return json(res, 200, { ok: true });
   }
+  const shareListMatch = p.match(/^\/api\/projects\/([\w-]+)\/shares$/);
+  if (shareListMatch && req.method === 'GET') {
+    const proj = db.prepare('SELECT id FROM projects WHERE id = ? AND user_id = ?').get(shareListMatch[1], user.id);
+    if (!proj) return json(res, 404, { error: '????? ???? ???' });
+    const rows = db.prepare('SELECT ps.user_id, ps.role, ps.created_at, u.username FROM project_shares ps JOIN users u ON u.id = ps.user_id WHERE ps.project_id = ? ORDER BY ps.created_at DESC').all(shareListMatch[1]);
+    return json(res, 200, rows);
+  }
+  if (shareListMatch && req.method === 'POST') {
+    const proj = db.prepare('SELECT id FROM projects WHERE id = ? AND user_id = ?').get(shareListMatch[1], user.id);
+    if (!proj) return json(res, 404, { error: '????? ???? ???' });
+    const body = JSON.parse((await readBody(req, 65536)).toString('utf8'));
+    const uname = String(body.username || '').trim();
+    const target = findUser(uname);
+    if (!target) return json(res, 404, { error: '????? ???? ???' });
+    if (target.id === user.id) return json(res, 400, { error: '????? ???? ??? ?? ?? ??? ????????? ?????? ???' });
+    db.prepare('INSERT OR REPLACE INTO project_shares (project_id, user_id, role, created_at) VALUES (?, ?, ?, ?)').run(shareListMatch[1], target.id, 'viewer', Date.now());
+    return json(res, 200, { ok: true });
+  }
+  const shareDeleteMatch = p.match(/^\/api\/projects\/([\w-]+)\/shares\/([\w-]+)$/);
+  if (shareDeleteMatch && req.method === 'DELETE') {
+    const proj = db.prepare('SELECT id FROM projects WHERE id = ? AND user_id = ?').get(shareDeleteMatch[1], user.id);
+    if (!proj) return json(res, 404, { error: '????? ???? ???' });
+    db.prepare('DELETE FROM project_shares WHERE project_id = ? AND user_id = ?').run(shareDeleteMatch[1], shareDeleteMatch[2]);
+    return json(res, 200, { ok: true });
+  }
+
   const projDocMatch = p.match(/^\/api\/projects\/([\w-]+)\/documents\/([\w-]+)$/);
   if (projDocMatch && req.method === 'DELETE') {
     const pid = projDocMatch[1];

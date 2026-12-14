@@ -130,6 +130,14 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_documents_user ON documents(user_id, cre
 db.exec('CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project_id, created_at);');
 db.exec('CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id, updated_at);');
 db.exec('CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(user_id, created_at);');
+db.exec(`CREATE TABLE IF NOT EXISTS project_shares (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL DEFAULT 'viewer',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (project_id, user_id)
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_project_shares_user ON project_shares(user_id);');
 try { db.exec('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0'); } catch {}
 
 const BUILTIN_AGENTS = [
