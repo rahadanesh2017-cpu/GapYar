@@ -104,6 +104,15 @@ CREATE TABLE IF NOT EXISTS agents (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS memories (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  project_id TEXT,
+  content TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'fact',
+  source_conv TEXT,
+  created_at INTEGER NOT NULL
+);
 `);
 
 for (const [table, col] of [['conversations', 'user_id'], ['documents', 'user_id'], ['messages', 'images'], ['conversations', 'model'], ['conversations', 'mmproj'], ['conversations', 'agent_id'], ['conversations', 'thinking'], ['messages', 'reasoning'], ['agents', 'model'], ['agents', 'mmproj']]) {
@@ -120,6 +129,7 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user
 db.exec('CREATE INDEX IF NOT EXISTS idx_documents_user ON documents(user_id, created_at);');
 db.exec('CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project_id, created_at);');
 db.exec('CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id, updated_at);');
+db.exec('CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(user_id, created_at);');
 
 const BUILTIN_AGENTS = [
   {

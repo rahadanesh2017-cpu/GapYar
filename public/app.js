@@ -2029,6 +2029,55 @@ async function saveAgentForm() {
   }
 }
 
+const MEMORY_SECTION_HTML = [
+  '<div class="set-section-title">\u062d\u0627\u0641\u0638\u0647\u0654 \u0628\u0644\u0646\u062f\u0645\u062f\u062a</div>',
+  '<div class="set-field"><label>\u062d\u0627\u0641\u0638\u0647\u0654 \u062c\u062f\u06cc\u062f</label><div class="set-inline"><input id="memory-input" placeholder="\u0645\u062b\u0644\u0627\u064b: \u0647\u0645\u06cc\u0634\u0647 \u067e\u0627\u0633\u062e\u200c\u0647\u0627 \u0631\u0627 \u06a9\u0648\u062a\u0627\u0647 \u0628\u062f\u0647"><button id="memory-add" class="btn">\u0627\u0641\u0632\u0648\u062f\u0646</button></div></div>',
+  '<div id="memory-list" class="memory-list"></div>',
+  '<div class="hint">\u0647\u0631 \u0648\u0642\u062a \u062f\u0631 \u06af\u0641\u062a\u06af\u0648 \u0628\u0646\u0648\u06cc\u0633\u06cc\u062f \u00ab\u06cc\u0627\u062f\u062a \u0628\u0627\u0634\u0647 ...\u00bb \u0647\u0645\u06cc\u0646 \u062c\u0645\u0644\u0647 \u062e\u0648\u062f\u06a9\u0627\u0631 \u0630\u062e\u06cc\u0631\u0647 \u0645\u06cc\u200c\u0634\u0648\u062f \u0648 \u062f\u0631 \u067e\u0627\u0633\u062e\u200c\u0647\u0627\u06cc \u0628\u0639\u062f\u06cc \u0628\u0647 \u0645\u062f\u0644 \u062f\u0627\u062f\u0647 \u0645\u06cc\u200c\u0634\u0648\u062f. \u062d\u0627\u0641\u0638\u0647\u0654 \u067e\u0631\u0648\u0698\u0647 \u0641\u0642\u0637 \u062f\u0631 \u0647\u0645\u0627\u0646 \u067e\u0631\u0648\u0698\u0647 \u0627\u0639\u0645\u0627\u0644 \u0645\u06cc\u200c\u0634\u0648\u062f.</div>',
+].join('');
+
+async function renderMemorySection() {
+  const list = $('#memory-list');
+  if (!list) return;
+  const addBtn = $('#memory-add');
+  if (addBtn) {
+    addBtn.onclick = async () => {
+      const input = $('#memory-input');
+      const content = (input.value || '').trim();
+      if (!content) return;
+      try {
+        await api('/api/memories', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content, project_id: state.activeProjectId || null }) });
+        input.value = '';
+        await renderMemorySection();
+      } catch (err) { alert(err.message); }
+    };
+  }
+  let rows = [];
+  try {
+    const q = state.activeProjectId ? '?project_id=' + encodeURIComponent(state.activeProjectId) : '';
+    rows = await api('/api/memories' + q);
+  } catch (err) {
+    list.innerHTML = '<p class="muted">' + escapeHtml(err.message) + '</p>';
+    return;
+  }
+  if (!rows.length) {
+    list.innerHTML = '<p class="muted">\u0647\u0646\u0648\u0632 \u062d\u0627\u0641\u0638\u0647\u200c\u0627\u06cc \u0630\u062e\u06cc\u0631\u0647 \u0646\u0634\u062f\u0647 \u0627\u0633\u062a.</p>';
+    return;
+  }
+  list.innerHTML = rows.map((r) =>
+    '<div class="memory-item" data-id="' + escapeHtml(r.id) + '">' +
+    '<span class="memory-text">' + escapeHtml(r.content) + '</span>' +
+    (r.project_id ? '<span class="memory-tag">\u067e\u0631\u0648\u0698\u0647</span>' : '') +
+    '<button class="memory-del" title="\u062d\u0630\u0641">\u00d7</button></div>'
+  ).join('');
+  list.querySelectorAll('.memory-del').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const item = b.closest('.memory-item');
+      try { await api('/api/memories/' + item.dataset.id, { method: 'DELETE' }); item.remove(); }
+      catch (err) { alert(err.message); }
+    });
+  });
+}
 function renderAccount() {
   const u = state.user;
   $('#stab-account').innerHTML = `
@@ -2039,7 +2088,9 @@ function renderAccount() {
     <div class="set-field"><label>گذرواژهٔ جدید</label><input id="acc-new" type="password" autocomplete="new-password"></div>
     <div class="set-field"><label>تکرار گذرواژهٔ جدید</label><input id="acc-new2" type="password" autocomplete="new-password"></div>
     <div class="set-actions"><button id="acc-save" class="btn">تغییر گذرواژه</button><span id="acc-note" class="set-note"></span></div>
+    ${MEMORY_SECTION_HTML}
   `;
+  renderMemorySection();
   $('#acc-save').addEventListener('click', async () => {
     const cur = $('#acc-current').value, nw = $('#acc-new').value, nw2 = $('#acc-new2').value;
     if (nw.length < 6) { alert('گذرواژهٔ جدید باید حداقل ۶ نویسه باشد'); return; }

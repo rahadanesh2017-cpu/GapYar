@@ -19,6 +19,7 @@ import { listModels, resolveModelRef, validChatRef, validMmprojRef, invalidateMo
 import { conversationToDocx } from './export.js';
 import { conversationToPdf } from './pdfexport.js';
 import { ToolCallFilter, parseToolCall, buildToolPrompt, createToolRunner, toolResultMessage } from './tools.js';
+import { listMemories, addMemory, deleteMemory, clearMemories, captureFromMessage, memoryPrompt } from './memory.js';
 import { startWhisper, shutdownWhisper, restartWhisper, whisperStatus, transcribe } from './whisper.js';
 import { APP_INFO, CREDITS } from './appinfo.js';
 import { validateConfig } from './config.js';
@@ -68,7 +69,7 @@ function readBody(req, limit) {
 
 const SYSTEM_BASE = 'شما یکرَبوت هوش مصنوعی محلی و آفلاین هستید که فقط بر اساس اسناد پروژه‌ای که کاربر ارائه داده است، پاسخ می‌دهید. هر اطلاعاتی از اینترنت دریافت نمی‌کنید. اگر پاسخ در اسناد ارائه شده یافت نشد، صراحتاً بگویید که در اسناد پروژه وجود ندارد. برای هر سوال، از اسناد مربوطه با شماره ارجاع [1]، [2] و غیره استفاده کنید و نام فایل منبع را مشخص کنید. پاسخ‌ها را به فارسی، شفاف و دقیق بنویسید. اگر سوال درباره کد است، شماره خط و مسیر فایل را ذکر کنید. فرمت Markdown پشتیبانی می‌شود؛ جداول با | | و فرمول‌های ریاضی با $...$ و ....';
 
-function buildMessages(history, sources, agent, docContext = null) {
+function buildMessages(history, sources, agent, docContext = null, memories = []) {
   let system = SYSTEM_BASE;
   if (agent && agent.prompt) system += `\n\n# نقش و دستورالعمل ویژهٔ این گفتگو\n${agent.prompt}`;
   if (sources.length) {
@@ -85,6 +86,7 @@ function buildMessages(history, sources, agent, docContext = null) {
     system += `\nاگر کاربر ترجمه یا «خلاصهٔ ترجمه‌شده» خواست و زبان مقصد را نگفته، به فارسی روان ترجمه کن و فقط خروجی نهایی را بده.`;
     system += `\nپاسخ را مستقیماً با محتوای واقعی سند آغاز کن؛ از سلام، معرفی خودت و پاسخ عمومی پرهیز کن.`;
   }
+  if (memories && memories.length) system += memoryPrompt(memories);
   const msgs = [{ role: 'system', content: system }];
   let budget = docContext ? 1500 : 5000;
   const recent = [];
@@ -498,7 +500,10 @@ async function streamChat(res, { conversationId, message, useRag, images, editMe
     let history = db.prepare('SELECT role, content, images FROM messages WHERE conv_id = ? ORDER BY id').all(conversationId);
     if (docContext && (docWide || fileRef)) history = history.slice(-1);
     else if (docContext) history = history.filter((m) => !(m.role === 'assistant' && REFUSAL_RE.test(m.content)));
-    const msgs = buildMessages(history, sources, agent, docContext);
+    const memProject = chatProjectId || conv.project_id || null;
+    captureFromMessage({ userId: conv.user_id, projectId: memProject, conversationId, message });
+    const memories = listMemories(conv.user_id, memProject, 40);
+    const msgs = buildMessages(history, sources, agent, docContext, memories);
     send('sources', sources.map((s, i) => ({ n: i + 1, docName: s.docName, content: s.content, score: s.score })));
 
     let full = '';
@@ -1216,6 +1221,29 @@ async function route(req, res) {
     if (!adminOnly()) return;
     const { downloadStatus } = await import('./modeldownloader.js');
     return json(res, 200, downloadStatus());
+  }
+
+  if (p === '/api/memories' && req.method === 'GET') {
+    const projectId = url.searchParams.get('project_id') || null;
+    return json(res, 200, listMemories(user.id, projectId));
+  }
+  if (p === '/api/memories' && req.method === 'POST') {
+    const b = JSON.parse((await readBody(req, 16384)).toString('utf8'));
+    try {
+      const m = addMemory({ userId: user.id, projectId: b.project_id || null, content: b.content, kind: b.kind });
+      return json(res, 201, m);
+    } catch (err) {
+      return json(res, 400, { error: String(err.message || err) });
+    }
+  }
+  if (p === '/api/memories' && req.method === 'DELETE') {
+    const projectId = url.searchParams.get('project_id') || null;
+    return json(res, 200, { removed: clearMemories(user.id, projectId) });
+  }
+  const memoryMatch = p.match(/^\/api\/memories\/([\w-]+)$/);
+  if (memoryMatch && req.method === 'DELETE') {
+    const ok = deleteMemory(user.id, memoryMatch[1]);
+    return ok ? json(res, 200, { ok: true }) : json(res, 404, { error: 'حافظه یافت نشد' });
   }
 
   if (p === '/api/documents' && req.method === 'GET') {

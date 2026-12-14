@@ -834,3 +834,12 @@ body:not(.is-admin) .admin-only { display: none !important; }
 .tool-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 3px 8px; border-radius: 999px; background: rgba(79,110,247,.12); color: var(--text, #e6e6e6); border: 1px solid rgba(79,110,247,.35); }
 .tool-chip.ok { border-color: rgba(60,180,120,.5); background: rgba(60,180,120,.12); }
 .tool-chip.err { border-color: rgba(220,80,80,.5); background: rgba(220,80,80,.12); }
+
+.set-inline { display: flex; gap: 8px; align-items: center; }
+.set-inline input { flex: 1; }
+.memory-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.memory-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border, rgba(255,255,255,.12)); border-radius: 8px; background: rgba(255,255,255,.02); }
+.memory-text { flex: 1; font-size: 13px; line-height: 1.6; }
+.memory-tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: rgba(79,110,247,.18); }
+.memory-del { background: none; border: 0; color: var(--muted, #888); cursor: pointer; font-size: 16px; line-height: 1; padding: 2px 6px; border-radius: 6px; }
+.memory-del:hover { color: #e05b5b; background: rgba(224,91,91,.12); }
