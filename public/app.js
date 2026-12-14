@@ -499,6 +499,7 @@ function appendMessageEl(m) {
     const body = el.querySelector('.body');
     if (m.reasoning) el.insertBefore(makeThinkingBlock(m.reasoning, false), body);
     body.innerHTML = renderMarkdown(m.content);
+    if (m.sources && m.sources.length) linkCitations(body, m.sources);
     if (m.sources && m.sources.length) {
       const row = document.createElement('div');
       row.className = 'sources-row';
@@ -821,6 +822,7 @@ async function sendMessage(editCtx = null) {
     ? renderMarkdown(full)
     : aborted ? '<span class="muted">متوقف شد.</span>' : '<span class="muted">پاسخی دریافت نشد.</span>';
   liveThink = null;
+  if (sources.length) linkCitations(body, sources);
   if (sources.length && full) {
     const row = document.createElement('div');
     row.className = 'sources-row';
@@ -828,6 +830,7 @@ async function sendMessage(editCtx = null) {
       const chip = document.createElement('button');
       chip.className = 'source-chip';
       chip.textContent = '[' + s.n + '] ' + s.docName;
+      chip.title = s.content.slice(0, 240);
       chip.addEventListener('click', () => showSources(sources, s.n));
       row.appendChild(chip);
     }
@@ -1646,6 +1649,49 @@ function toggleVoiceOut() {
 }
 
 /* ---------- sources panel ---------- */
+
+function linkCitations(body, sources) {
+  if (!body || !sources || !sources.length) return;
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!/\[\d+\]/.test(node.nodeValue || '')) return NodeFilter.FILTER_REJECT;
+      let el = node.parentElement;
+      while (el) {
+        if (el.tagName === 'CODE' || el.tagName === 'PRE') return NodeFilter.FILTER_REJECT;
+        el = el.parentElement;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const textNodes = [];
+  while (walker.nextNode()) textNodes.push(walker.currentNode);
+  for (const node of textNodes) {
+    const text = node.nodeValue || '';
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    const re = /\[(\d+)\]/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+      const n = parseInt(m[1], 10);
+      const src = sources.find((s) => s.n === n);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'citation';
+      btn.textContent = '[' + n + ']';
+      if (src) {
+        btn.title = src.docName + '\n' + src.content.slice(0, 240);
+        btn.addEventListener('click', () => showSources(sources, n));
+      } else {
+        btn.disabled = true;
+      }
+      frag.appendChild(btn);
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    if (node.parentNode) node.parentNode.replaceChild(frag, node);
+  }
+}
 
 function showSources(sources, highlight) {
   $('#app').classList.remove('docs-closed');

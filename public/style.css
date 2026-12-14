@@ -824,3 +824,8 @@ body:not(.is-admin) .admin-only { display: none !important; }
 .provider-key .warn { color: var(--warn, #b26a00); }
 .provider-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 .provider-actions .btn { font-size: 12px; padding: 4px 10px; }
+
+/* ---------- inline citations ---------- */
+.citation { background: none; border: none; padding: 0 2px; margin: 0 1px; font-size: 0.8em; color: var(--accent, #4f6ef7); cursor: pointer; vertical-align: super; font-weight: 600; }
+.citation:hover { text-decoration: underline; }
+.citation:disabled { color: var(--text-muted, #888); cursor: default; }
