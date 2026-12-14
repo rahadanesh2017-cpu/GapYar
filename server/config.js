@@ -75,6 +75,7 @@ const DEFAULT_CONFIG = {
     rerankTopK: 10,
     hybridSearch: true,
     hybridAlpha: 0.6,
+    queryExpansion: true,
     metadataEnabled: true,
   },
 };

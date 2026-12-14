@@ -5,6 +5,7 @@ import { APP_ROOT, TESSDATA_DIR } from './paths.js';
 import { loadConfig } from './config.js';
 import { embed, rerank } from './llama.js';
 import { tokenize, buildBM25Index, bm25Score } from './textutil.js';
+import { queryVariants } from './queryexpand.js';
 
 export { tokenize, buildBM25Index, bm25Score };
 
@@ -241,22 +242,31 @@ export async function search(query, docIds = null, k = null, minScore = null) {
     vectors = vectors.filter((v) => allowed.has(v.docId));
   }
   if (!vectors.length) return [];
-  const [qvec] = await embed([query.slice(0, 2000)]);
-  let norm = 0;
-  for (let i = 0; i < qvec.length; i++) norm += qvec[i] * qvec[i];
-  norm = Math.sqrt(norm) || 1;
-  const q = Float32Array.from(qvec, (v) => v / norm);
+  const variants = (ragCfg.queryExpansion === false ? [query] : queryVariants(query))
+    .map((v) => String(v).slice(0, 2000))
+    .filter(Boolean);
+  if (!variants.length) return [];
+  const qvecs = (await embed(variants.length ? variants : [query.slice(0, 2000)])).map((vec) => {
+    let n = 0;
+    for (let i = 0; i < vec.length; i++) n += vec[i] * vec[i];
+    n = Math.sqrt(n) || 1;
+    return Float32Array.from(vec, (v) => v / n);
+  });
   const scored = vectors.map((v) => {
-    let dot = 0;
-    for (let i = 0; i < q.length; i++) dot += q[i] * v.vec[i];
-    return { ...v, vec: undefined, score: dot };
+    let best = -Infinity;
+    for (const q of qvecs) {
+      let dot = 0;
+      for (let i = 0; i < q.length; i++) dot += q[i] * v.vec[i];
+      if (dot > best) best = dot;
+    }
+    return { ...v, vec: undefined, score: best };
   });
   scored.sort((a, b) => b.score - a.score);
 
   // Hybrid search: combine vector cosine with BM25 keyword scores.
   if (ragCfg.hybridSearch !== false) {
     const alpha = ragCfg.hybridAlpha ?? 0.6;
-    const queryTokens = tokenize(query);
+    const queryTokens = tokenize(variants.join(' '));
     const bm = buildBM25Index(scored.map((s) => ({ id: s.id, content: s.content })));
     const bmScores = bm25Score(queryTokens, bm, scored.length);
     let minVec = Infinity, maxVec = -Infinity, maxBm = 0;
