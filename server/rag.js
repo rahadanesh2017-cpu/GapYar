@@ -223,6 +223,48 @@ function loadVectors() {
   return vectorCache;
 }
 
+function tokenize(text) {
+  return String(text || '').toLowerCase()
+    .replace(/[^\p{L}\p{N}_]+/gu, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length > 0);
+}
+
+function buildBM25Index(docs) {
+  // docs: array of {id, content}
+  const index = new Map(); // term -> [{i, tf}]
+  const df = new Map();    // term -> document frequency
+  const docLen = [];
+  for (let i = 0; i < docs.length; i++) {
+    const tokens = tokenize(docs[i].content);
+    docLen.push(tokens.length);
+    const tf = new Map();
+    for (const t of tokens) tf.set(t, (tf.get(t) || 0) + 1);
+    for (const [term, count] of tf) {
+      if (!index.has(term)) index.set(term, []);
+      index.get(term).push({ i, tf: count });
+      df.set(term, (df.get(term) || 0) + 1);
+    }
+  }
+  return { index, df, docLen };
+}
+
+function bm25Score(queryTokens, bm, N, k1 = 1.5, b = 0.75) {
+  const avgLen = bm.docLen.reduce((a, x) => a + x, 0) / Math.max(1, bm.docLen.length);
+  const scores = new Float64Array(N);
+  for (const term of queryTokens) {
+    const postings = bm.index.get(term);
+    if (!postings) continue;
+    const dft = bm.df.get(term);
+    const idf = Math.log(1 + (N - dft + 0.5) / (dft + 0.5));
+    for (const { i, tf } of postings) {
+      const len = bm.docLen[i];
+      scores[i] += idf * (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * (len / avgLen)));
+    }
+  }
+  return scores;
+}
+
 export async function search(query, docIds = null, k = null, minScore = null) {
   const cfg = loadConfig();
   const ragCfg = cfg.rag || {};
@@ -249,6 +291,26 @@ export async function search(query, docIds = null, k = null, minScore = null) {
     return { ...v, vec: undefined, score: dot };
   });
   scored.sort((a, b) => b.score - a.score);
+
+  // Hybrid search: combine vector cosine with BM25 keyword scores.
+  if (ragCfg.hybridSearch !== false) {
+    const alpha = ragCfg.hybridAlpha ?? 0.6;
+    const queryTokens = tokenize(query);
+    const bm = buildBM25Index(scored.map((s) => ({ id: s.id, content: s.content })));
+    const bmScores = bm25Score(queryTokens, bm, scored.length);
+    let minVec = Infinity, maxVec = -Infinity, maxBm = 0;
+    for (let i = 0; i < scored.length; i++) {
+      minVec = Math.min(minVec, scored[i].score);
+      maxVec = Math.max(maxVec, scored[i].score);
+      if (bmScores[i] > maxBm) maxBm = bmScores[i];
+    }
+    for (let i = 0; i < scored.length; i++) {
+      const vNorm = maxVec > minVec ? (scored[i].score - minVec) / (maxVec - minVec) : 0.5;
+      const bNorm = maxBm > 0 ? bmScores[i] / maxBm : 0;
+      scored[i].score = alpha * vNorm + (1 - alpha) * bNorm;
+    }
+    scored.sort((a, b) => b.score - a.score);
+  }
 
   const candidates = scored.slice(0, Math.max(k * 3, rerankTopK)).filter((s) => s.score >= rerankMinScore);
   if (candidates.length && rerankEnabled) {
