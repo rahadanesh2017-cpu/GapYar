@@ -17,6 +17,7 @@ import { startLlama, shutdown, status, chatStream, switchChatModel, restartLlama
 import { ingestDocument, search, supportedExt, invalidateVectorCache } from './rag.js';
 import { listModels, resolveModelRef, validChatRef, validMmprojRef, invalidateModelIndex, mmprojForModel } from './models.js';
 import { conversationToDocx } from './export.js';
+import { conversationToPdf } from './pdfexport.js';
 import { startWhisper, shutdownWhisper, restartWhisper, whisperStatus, transcribe } from './whisper.js';
 import { APP_INFO, CREDITS } from './appinfo.js';
 import { validateConfig } from './config.js';
@@ -896,13 +897,16 @@ async function route(req, res) {
       WHERE cd.conv_id = ? AND d.user_id = ?
       ORDER BY d.created_at
     `).all(id, user.id);
-    const buffer = await conversationToDocx(conv.title, messages, docs);
+    const asPdf = url.searchParams.get('format') === 'pdf';
+    const buffer = asPdf ? await conversationToPdf(conv.title, messages) : await conversationToDocx(conv.title, messages, docs);
     const safeTitle = conv.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || 'conversation';
-    const fileName = `${safeTitle}${bookMode ? '-book' : ''}-${new Date().toISOString().slice(0, 10)}.docx`;
+    const ext = asPdf ? 'pdf' : 'docx';
+    const mime = asPdf ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const fileName = `${safeTitle}${bookMode ? '-book' : ''}-${new Date().toISOString().slice(0, 10)}.${ext}`;
     try { await fsp.writeFile(path.join(exportsDir(), fileName), buffer); } catch (err) { console.error('export save:', err.message); }
     res.writeHead(200, {
-      'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      'Content-Disposition': `attachment; filename="export.docx"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      'Content-Type': mime,
+      'Content-Disposition': `attachment; filename="export.${ext}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
       'Content-Length': buffer.length,
     });
     res.end(buffer);

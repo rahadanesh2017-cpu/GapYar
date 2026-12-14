@@ -1033,14 +1033,18 @@ async function uploadToChat(files) {
 
 /* ---------- export ---------- */
 
-async function exportConversation(book = false) {
+async function exportConversation(book = false, format = 'docx') {
   if (!state.activeId || !state.messages.length) { alert('ابتدا یک گفتگو دارای پیام باز کنید.'); return; }
   try {
-    const res = await fetch('/api/conversations/' + state.activeId + '/export' + (book ? '?mode=book' : ''));
+        const params = new URLSearchParams();
+    if (book) params.set('mode', 'book');
+    if (format === 'pdf') params.set('format', 'pdf');
+    const qs = params.toString();
+    const res = await fetch('/api/conversations/' + state.activeId + '/export' + (qs ? '?' + qs : ''));
     if (!res.ok) { let m = 'خطا'; try { m = (await res.json()).error; } catch {} throw new Error(m); }
     const blob = await res.blob();
     const cd = res.headers.get('content-disposition') || '';
-    let fname = 'conversation.docx';
+    let fname = 'conversation.' + format;
     const star = /filename\*=UTF-8''([^;]+)/.exec(cd);
     if (star) fname = decodeURIComponent(star[1]);
     const url = URL.createObjectURL(blob);
@@ -2428,6 +2432,7 @@ function init() {
     updateBackdrop();
   });
   $('#export-btn').addEventListener('click', () => exportConversation(false));
+  $('#export-pdf-btn').addEventListener('click', () => exportConversation(false, 'pdf'));
   $('#export-book-btn').addEventListener('click', () => exportConversation(true));
   const tokenWrap = $('#token-ring-wrap');
   const tokenBtn = $('#token-ring');
