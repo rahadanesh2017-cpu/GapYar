@@ -1,0 +1,20 @@
+﻿GapYar - Proprietary License
+Copyright (c) 2026 Morteza Nemati. All rights reserved.
+
+This software, including its source code, user interface, documentation, and
+bundled application files, is proprietary and is provided for use by the
+licensee only. No part of this software may be copied, modified, distributed,
+sublicensed, sold, or published in any form without the prior written permission
+of the copyright holder, except as expressly permitted by the terms under which
+it was delivered.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Third-party components and models bundled with or used by this software are
+governed by their own licenses. See THIRD-PARTY-NOTICES.md for details.

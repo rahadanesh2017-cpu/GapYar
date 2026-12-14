@@ -1,0 +1,93 @@
+name: Build and Release GapYar
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install server dependencies
+        run: npm install --prefix server
+        working-directory: ${{ github.workspace }}
+
+      - name: Validate configuration
+        run: |
+          node -e "import('./server/config.js').then(m => { const { loadConfig, validateConfig } = m; const cfg = loadConfig(); const { valid, errors, warnings } = validateConfig(cfg); if (!valid) { console.error('Config invalid:', errors); process.exit(1); } console.log('Config valid'); })"
+
+      - name: Create release archive
+        run: |
+          mkdir -p dist
+          7z a -tzip -mx=1 dist/GapYar-${{ github.ref_name }}-win64.zip . -xr!node_modules -xr!.git -xr!data -xr!*.log -xr!*.zip -xr!*.7z -xr!dist
+        shell: pwsh
+
+      - name: Split archive into parts (under 2GB per GitHub limit)
+        run: |
+          $zip = "dist/GapYar-${{ github.ref_name }}-win64.zip"
+          $partSize = 1800000000
+          $in = [System.IO.File]::OpenRead($zip)
+          $part = 1
+          $remaining = $partSize
+          $buf = New-Object byte[] (8 * 1024 * 1024)
+          while (($read = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+            $name = "dist/GapYar-${{ github.ref_name }}-win64.zip.{0:D3}" -f $part
+            $out = [System.IO.File]::Create($name)
+            $off = 0
+            while ($off -lt $read) {
+              if ($remaining -eq 0) { $out.Close(); $part++; $remaining = $partSize; $name = "dist/GapYar-${{ github.ref_name }}-win64.zip.{0:D3}" -f $part; $out = [System.IO.File]::Create($name) }
+              $toWrite = [Math]::Min($read - $off, $remaining)
+              $out.Write($buf, $off, $toWrite)
+              $off += $toWrite
+              $remaining -= $toWrite
+            }
+            $out.Close()
+          }
+          $in.Close()
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: GapYar ${{ github.ref_name }}
+          body: |
+            ## GapYar ${{ github.ref_name }} — نسخه ویندوز ۶۴ بیتی
+
+            چت آفلاین با اسناد، فارسی و راست‌به‌چپ، با پشتیبانی CPU و GPU (CUDA/Vulkan).
+
+            ### دانلود و نصب
+            1. هر دو بخش زیر را دانلود کنید.
+            2. آن‌ها را در یک پوشه کنار هم بگذارید و با دستور زیر به هم بچسبانید:
+
+            ```
+            copy /b GapYar-${{ github.ref_name }}-win64.zip.001 + GapYar-${{ github.ref_name }}-win64.zip.002 GapYar-${{ github.ref_name }}-win64.zip
+            ```
+
+            3. فایل zip حاصل را استخراج کنید و روی GapYar.exe دو کلیک کنید.
+            4. مرورگر را روی http://127.0.0.1:18080 باز کنید.
+
+            ### GPU
+            - NVIDIA: خودکار CUDA
+            - AMD/Intel: از تنظیمات، backend را روی vulkan بگذارید
+            - بدون GPU: خودکار CPU
+          files: |
+            dist/GapYar-${{ github.ref_name }}-win64.zip.001
+            dist/GapYar-${{ github.ref_name }}-win64.zip.002
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
