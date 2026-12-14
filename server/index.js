@@ -782,6 +782,11 @@ async function route(req, res) {
 
   if (p.startsWith('/api/auth/')) return handleAuth(req, res, p);
 
+  if (p === '/api/updates/check' && req.method === 'GET') {
+    const { checkForUpdates } = await import('./updater.js');
+    return json(res, 200, await checkForUpdates());
+  }
+
   if (p === '/api/about' && req.method === 'GET') {
     return json(res, 200, {
       ...APP_INFO,

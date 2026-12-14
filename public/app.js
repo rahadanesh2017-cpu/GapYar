@@ -1978,6 +1978,23 @@ function renderAccount() {
   });
 }
 
+async function checkUpdates() {
+  const box = $('#about-update-result');
+  box.innerHTML = '<p class="muted">در حال بررسی...</p>';
+  try {
+    const r = await api('/api/updates/check');
+    if (r.error) {
+      box.innerHTML = '<p class="muted">خطا: ' + escapeHtml(r.error) + '</p>';
+    } else if (r.hasUpdate) {
+      box.innerHTML = '<p class="ok">نسخه جدید موجود است: v' + escapeHtml(r.latest) + ' (فعلی: v' + escapeHtml(r.current) + ')</p><a class="btn" href="' + escapeHtml(r.htmlUrl) + '" target="_blank" rel="noopener">دانلود</a>';
+    } else {
+      box.innerHTML = '<p class="ok">شما آخرین نسخه (v' + escapeHtml(r.current) + ') را دارید.</p>';
+    }
+  } catch (err) {
+    box.innerHTML = '<p class="muted">' + escapeHtml(err.message) + '</p>';
+  }
+}
+
 async function renderAbout() {
   const box = $('#stab-about');
   if (!state.about) {
@@ -2037,9 +2054,12 @@ async function renderAbout() {
       <button id="about-help" class="primary-btn">باز کردن راهنمای کاربر</button>
       <a class="btn about-mail-btn" href="mailto:${escapeHtml(a.email || '')}">تماس با مالک</a>
       <button id="about-refresh" class="ghost-btn">به‌روزرسانی اطلاعات</button>
-    </div>`;
+      <button id="about-update" class="ghost-btn">بررسی به‌روزرسانی</button>
+    </div>
+    <div id="about-update-result"></div>`;
   $('#about-help').addEventListener('click', () => { $('#settings-modal').hidden = true; openHelp(); });
   $('#about-refresh').addEventListener('click', () => { state.about = null; renderAbout(); });
+  $('#about-update').addEventListener('click', checkUpdates);
 }
 
 function openHelp(topic = '') {
