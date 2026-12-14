@@ -105,8 +105,9 @@ function buildMessages(history, sources, agent, docContext = null, memories = []
       for (const name of images) {
         try {
           const buf = fs.readFileSync(path.join(UPLOADS_DIR, name));
-          const ext = path.extname(name).slice(1);
-          parts.push({ type: 'image_url', image_url: { url: buf.toString('base64') } });
+          const ext = path.extname(name).slice(1).toLowerCase();
+          const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
+          parts.push({ type: 'image_url', image_url: { url: 'data:' + mime + ';base64,' + buf.toString('base64') } });
         } catch {}
       }
       msgs.push({ role: 'user', content: parts });
@@ -395,9 +396,11 @@ async function handleChat(req, res, body, user) {
   const agent = conv.agent_id ? db.prepare('SELECT prompt, temperature FROM agents WHERE id = ?').get(conv.agent_id) : null;
   const newImages = Array.isArray(images) ? images : [];
   const wantVision = editMessageId ? editImages.length > 0 : newImages.length > 0;
-  if (wantVision && !targetMmproj) {
-    return json(res, 400, { error: 'مدل فعال تصویری نیست؛ در تب مدل‌ها یک مدل با mmproj انتخاب و بارگذاری کنید' });
+  const activeProviderIsLocal = (getActiveProvider().type || 'local') === 'local';
+  if (wantVision && activeProviderIsLocal && !targetMmproj) {
+    return json(res, 400, { error: 'این مدل محلی تصویر را پشتیبانی نمی‌کند. یک فایل mmproj متناسب انتخاب کنید یا از ارائه‌دهندهٔ ابری/شبکه‌ای با قابلیت بینایی استفاده کنید.' });
   }
+
   const needSwap = !isChatModelLoaded(targetModel, targetMmproj);
   if (needSwap && activeChats > 0) return json(res, 409, { error: 'تا پایان پاسخ فعلی صبر کنید' });
 

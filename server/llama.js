@@ -5,6 +5,7 @@ import { APP_ROOT, resolveInternalModel } from './paths.js';
 import { loadConfig, saveConfig, getActiveProvider } from './config.js';
 import { resolveModelRef } from './models.js';
 import { getApiKey } from './secrets.js';
+import { toAnthropicContent } from './vision.js';
 
 const ROOT = APP_ROOT;
 
@@ -807,8 +808,8 @@ async function* anthropicChatStream(provider, messages, { temperature, maxTokens
     if (m.role === 'system') {
       system += (system ? '\n\n' : '') + (typeof m.content === 'string' ? m.content : '');
     } else if (m.role === 'user' || m.role === 'assistant') {
-      const content = typeof m.content === 'string' ? m.content : '';
-      if (content) msgs.push({ role: m.role, content });
+      const content = typeof m.content === 'string' ? m.content : toAnthropicContent(m.content);
+      if (content && (!Array.isArray(content) || content.length)) msgs.push({ role: m.role, content });
     }
   }
   const body = {
