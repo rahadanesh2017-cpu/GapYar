@@ -778,6 +778,7 @@ async function handleAuth(req, res, p) {
       recordFailure(key);
       return json(res, 401, { error: 'نام کاربری یا گذرواژه نادرست است' });
     }
+    if (user.disabled) return json(res, 403, { error: 'این حساب توسط مدیر غیرفعال شده است' });
     const token = createSession(user.id);
     res.setHeader('Set-Cookie', sessionCookie(token));
     return json(res, 200, { user: getUser(user.id) });
@@ -1586,7 +1587,8 @@ async function route(req, res) {
     const rows = db.prepare(`
       SELECT u.id, u.username, u.role, u.created_at,
         (SELECT COUNT(*) FROM conversations c WHERE c.user_id = u.id) AS conversations,
-        (SELECT COUNT(*) FROM documents d WHERE d.user_id = u.id) AS documents
+        (SELECT COUNT(*) FROM documents d WHERE d.user_id = u.id) AS documents,
+        u.disabled
       FROM users u ORDER BY u.created_at
     `).all();
     return json(res, 200, rows);
@@ -1626,6 +1628,11 @@ async function route(req, res) {
       }
       if (body.role !== undefined && isAdmin && !isSelf) {
         db.prepare('UPDATE users SET role = ? WHERE id = ?').run(body.role === 'admin' ? 'admin' : 'user', id);
+      }
+      if (body.disabled !== undefined && isAdmin && !isSelf) {
+        const disabled = body.disabled ? 1 : 0;
+        db.prepare('UPDATE users SET disabled = ? WHERE id = ?').run(disabled, id);
+        if (disabled) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
       }
       return json(res, 200, { user: getUser(id) });
     }

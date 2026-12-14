@@ -34,7 +34,7 @@ export function findUser(username) {
 }
 
 export function getUser(id) {
-  return db.prepare('SELECT id, username, role, created_at FROM users WHERE id = ?').get(id);
+  return db.prepare('SELECT id, username, role, created_at, disabled FROM users WHERE id = ?').get(id);
 }
 
 export function createSession(userId) {
@@ -52,7 +52,9 @@ export function sessionUser(token) {
     db.prepare('DELETE FROM sessions WHERE id = ?').run(token);
     return null;
   }
-  return getUser(row.user_id);
+  const user = getUser(row.user_id);
+  if (!user || user.disabled) return null;
+  return user;
 }
 
 export function destroySession(token) {

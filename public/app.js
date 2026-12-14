@@ -2224,16 +2224,34 @@ async function loadUsers() {
   const list = $('#users-list');
   for (const u of users) {
     const row = document.createElement('div');
-    row.className = 'user-row';
+    row.className = 'user-row' + (u.disabled ? ' is-disabled' : '');
     row.innerHTML =
       '<div class="u-info"><div class="u-name"></div><div class="u-meta">' + u.conversations + ' گفتگو · ' + u.documents + ' سند</div></div>' +
       '<span class="role-badge">' + (u.role === 'admin' ? 'مدیر' : 'کاربر') + '</span>' +
-      (u.id !== state.user.id ? '<button class="del" title="حذف کاربر">' + ICON_TRASH + '</button>' : '');
+      (u.disabled ? '<span class="role-badge off">غیرفعال</span>' : '') +
+      (u.id !== state.user.id ? '<button class="u-act toggle" title="فعال/غیرفعال کردن">⏻</button><button class="u-act reset" title="بازنشانی گذرواژه">🔑</button><button class="del" title="حذف کاربر">' + ICON_TRASH + '</button>' : '');
     row.querySelector('.u-name').textContent = u.username;
     const del = row.querySelector('.del');
     if (del) del.addEventListener('click', async () => {
-      if (!confirm('کاربر «' + u.username + '» و همهٔ گفتگوها و اسنادش حذف شود؟')) return;
+      if (!confirm('حذف «' + u.username + '» و همهٔ گفتگوها و اسناد او؟')) return;
       try { await api('/api/users/' + u.id, { method: 'DELETE' }); loadUsers(); } catch (err) { alert(err.message); }
+    });
+    const toggle = row.querySelector('.toggle');
+    if (toggle) toggle.addEventListener('click', async () => {
+      try {
+        await api('/api/users/' + u.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ disabled: !u.disabled }) });
+        loadUsers();
+      } catch (err) { alert(err.message); }
+    });
+    const reset = row.querySelector('.reset');
+    if (reset) reset.addEventListener('click', async () => {
+      const p1 = prompt('گذرواژهٔ جدید برای «' + u.username + '»:');
+      if (!p1) return;
+      if (p1.length < 6) { alert('گذرواژه باید حداقل ۶ نویسه باشد'); return; }
+      try {
+        await api('/api/users/' + u.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: p1 }) });
+        toast('گذرواژه تغییر کرد');
+      } catch (err) { alert(err.message); }
     });
     list.appendChild(row);
   }

@@ -130,6 +130,7 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_documents_user ON documents(user_id, cre
 db.exec('CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project_id, created_at);');
 db.exec('CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id, updated_at);');
 db.exec('CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(user_id, created_at);');
+try { db.exec('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0'); } catch {}
 
 const BUILTIN_AGENTS = [
   {
