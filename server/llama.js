@@ -245,6 +245,10 @@ function startChat(plan, model = config.chatModel, mmproj = config.mmproj) {
   const myGen = ++generation;
   const isCurrent = () => myGen === generation && !shuttingDown;
   const child = spawnChat(plan, model, mmproj);
+  child.on('error', (err) => {
+    chatReady = false;
+    console.error(`[llama:chat] spawn failed: ${err.message}`);
+  });
   child.on('exit', (code) => {
     if (!isCurrent() || chatChild !== child) return;
     chatReady = false;

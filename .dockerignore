@@ -1,0 +1,15 @@
+node_modules
+**/node_modules
+data
+models
+exports
+runtime
+bin
+bin-whisper
+tessdata
+logs
+*.log
+*.gguf
+*.zip
+.git
+.vscode

@@ -111,6 +111,9 @@ export function loadConfig() {
       cfg.rag = { ...DEFAULT_CONFIG.rag, ...fileCfg.rag };
     }
   } catch {}
+  if (process.env.GAPYAR_HOST) cfg.host = String(process.env.GAPYAR_HOST);
+  const envPort = Number(process.env.GAPYAR_PORT);
+  if (Number.isInteger(envPort) && envPort > 0 && envPort < 65536) cfg.port = envPort;
   return cfg;
 }
 
