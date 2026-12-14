@@ -1,6 +1,21 @@
 import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_ROOT } from './paths.js';
+
+// Apply a pending restore (staged by /api/restore) before opening the database.
+const pendingDb = path.join(DATA_ROOT, 'restore-incoming', 'chat.db');
+if (fs.existsSync(pendingDb)) {
+  try {
+    fs.copyFileSync(pendingDb, path.join(DATA_ROOT, 'chat.db'));
+    fs.rmSync(path.join(DATA_ROOT, 'chat.db-wal'), { force: true });
+    fs.rmSync(path.join(DATA_ROOT, 'chat.db-shm'), { force: true });
+    fs.rmSync(pendingDb, { force: true });
+    console.log('[db] pending restore applied');
+  } catch (err) {
+    console.error('[db] failed to apply pending restore:', err.message);
+  }
+}
 
 const db = new DatabaseSync(path.join(DATA_ROOT, 'chat.db'));
 db.exec('PRAGMA journal_mode = WAL;');

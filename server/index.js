@@ -1579,6 +1579,33 @@ async function route(req, res) {
     return json(res, 200, { ok: true, ...result });
   }
 
+  if (p === '/api/backup' && req.method === 'GET') {
+    if (!adminOnly()) return;
+    const { createBackup } = await import('./backup.js');
+    const buffer = await createBackup();
+    const date = new Date().toISOString().slice(0, 10);
+    res.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename="gapyar-backup-${date}.zip"`,
+      'Content-Length': buffer.length,
+    });
+    res.end(buffer);
+    return;
+  }
+
+  if (p === '/api/restore' && req.method === 'POST') {
+    if (!adminOnly()) return;
+    const { restoreBackup } = await import('./backup.js');
+    const body = await readBody(req, 512 * 1024 * 1024);
+    if (!body.length) return json(res, 400, { error: 'فایل خالی است' });
+    try {
+      const restored = await restoreBackup(body);
+      return json(res, 200, { ok: true, restored, needsRestart: restored.some((r) => String(r).includes('راه‌اندازی بعدی')) });
+    } catch (err) {
+      return json(res, 400, { error: String(err.message || err) });
+    }
+  }
+
   if (p === '/api/shutdown' && req.method === 'POST') {
     if (!adminOnly()) return;
     json(res, 200, { ok: true });

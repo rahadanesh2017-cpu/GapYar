@@ -2142,6 +2142,7 @@ async function loadStorage() {
     <div class="storage-path">${escapeHtml(s.dataRoot)}</div>
     ${perUser}
     ${state.isAdmin ? '<div class="set-actions"><button id="storage-clean" class="btn ghost">پاک‌سازی و فشرده‌سازی</button><span id="storage-note" class="set-note"></span></div><div class="hint">فایل‌های تصویریِ یتیم، نشست‌های منقضی و گفتگوهای قدیمی (طبق تنظیم نگهداری) حذف و دیتابیس VACUUM می‌شود.</div>' : ''}
+    ${state.isAdmin ? '<div class="set-actions"><button id="storage-backup" class="btn ghost">پشتیبانگیری</button><button id="storage-restore" class="btn ghost">بازیابی</button><input type="file" id="restore-input" accept=".zip" hidden></div>' : ''}
   `;
   if (state.isAdmin) $('#storage-clean').addEventListener('click', async () => {
     const btn = $('#storage-clean');
@@ -2152,6 +2153,23 @@ async function loadStorage() {
       $('#storage-note').textContent = r.removedFiles + ' فایل یتیم و ' + r.prunedConversations + ' گفتگو پاک شد.';
     } catch (err) { alert('خطا: ' + err.message); btn.disabled = false; }
   });
+  if (state.isAdmin) {
+    const backupBtn = $('#storage-backup');
+    const restoreBtn = $('#storage-restore');
+    const restoreInput = $('#restore-input');
+    if (backupBtn) backupBtn.addEventListener('click', () => { window.open('/api/backup', '_blank'); });
+    if (restoreBtn) restoreBtn.addEventListener('click', () => { if (restoreInput) restoreInput.click(); });
+    if (restoreInput) restoreInput.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      if (!confirm('بازیابی از این فایل انجام شود؟')) { e.target.value = ''; return; }
+      try {
+        const r = await api('/api/restore', { method: 'POST', body: file });
+        toast('بازیابی انجام شد' + (r.needsRestart ? ' - برنامه را ری‌استارت کنید' : ''));
+      } catch (err) { alert('خطا: ' + err.message); }
+      e.target.value = '';
+    });
+  }
 }
 
 
