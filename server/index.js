@@ -18,6 +18,7 @@ import { ingestDocument, search, supportedExt, invalidateVectorCache } from './r
 import { listModels, resolveModelRef, validChatRef, validMmprojRef, invalidateModelIndex, mmprojForModel } from './models.js';
 import { conversationToDocx } from './export.js';
 import { conversationToPdf } from './pdfexport.js';
+import { ToolCallFilter, parseToolCall, buildToolPrompt, createToolRunner, toolResultMessage } from './tools.js';
 import { startWhisper, shutdownWhisper, restartWhisper, whisperStatus, transcribe } from './whisper.js';
 import { APP_INFO, CREDITS } from './appinfo.js';
 import { validateConfig } from './config.js';
@@ -506,26 +507,53 @@ async function streamChat(res, { conversationId, message, useRag, images, editMe
     let usage = null;
     const genOpts = { signal: abort.signal, thinking };
     if (agent && agent.temperature != null) genOpts.temperature = agent.temperature;
-    for await (const part of chatStream(msgs, genOpts)) {
-      if (part.type === 'usage') {
-        const u = part.usage || {};
-        usage = {
-          prompt_tokens: Number(u.prompt_tokens || 0),
-          completion_tokens: Number(u.completion_tokens || 0),
-          total_tokens: Number(u.total_tokens || 0),
-        };
-        if (!usage.total_tokens) usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
-        send('usage', { ...usage, context: loadConfig().contextSize });
-        continue;
+
+    const cfgTools = loadConfig();
+    const toolsOn = cfgTools.toolsEnabled !== false;
+    const maxRounds = Math.max(0, Math.min(6, Number(cfgTools.toolMaxRounds ?? 2)));
+    const runner = createToolRunner({ docIds, userId: conv.user_id });
+    let convo = msgs;
+    if (toolsOn) {
+      convo = msgs.slice();
+      convo[0] = { role: 'system', content: String(convo[0].content || '') + buildToolPrompt() };
+    }
+
+    for (let round = 0; ; round++) {
+      const filter = new ToolCallFilter((t) => {
+        full += t;
+        send('token', { delta: t });
+      });
+      for await (const part of chatStream(convo, genOpts)) {
+        if (part.type === 'usage') {
+          const u = part.usage || {};
+          usage = {
+            prompt_tokens: Number(u.prompt_tokens || 0),
+            completion_tokens: Number(u.completion_tokens || 0),
+            total_tokens: Number(u.total_tokens || 0),
+          };
+          if (!usage.total_tokens) usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
+          send('usage', { ...usage, context: loadConfig().contextSize });
+          continue;
+        }
+        if (part.type === 'reasoning') {
+          reasoningSeen = true;
+          reasoning += part.text;
+          send('thinking', { delta: part.text });
+          continue;
+        }
+        filter.push(part.text);
       }
-      if (part.type === 'reasoning') {
-        reasoningSeen = true;
-        reasoning += part.text;
-        send('thinking', { delta: part.text });
-        continue;
-      }
-      full += part.text;
-      send('token', { delta: part.text });
+      filter.flush();
+      const calls = (toolsOn ? filter.calls : []).map(parseToolCall).filter(Boolean);
+      if (!calls.length || round >= maxRounds) break;
+      const call = calls[0];
+      send('tool', { name: call.name, arguments: call.arguments, round: round + 1 });
+      const outcome = await runner.execute(call.name, call.arguments);
+      send('tool_result', { name: call.name, ok: outcome.ok, round: round + 1 });
+      convo = convo.concat([
+        { role: 'assistant', content: filter.full },
+        { role: 'user', content: toolResultMessage(call, outcome) },
+      ]);
     }
 
     if (!full && reasoningSeen && !abort.signal.aborted) {
@@ -610,6 +638,7 @@ function safeSettings(user) {
     maxTokens: c.maxTokens, contextSize: c.contextSize, chatIdleMinutes: c.chatIdleMinutes, threads: c.threads,
     chatPort: c.chatPort, embedPort: c.embedPort, rerankPort: c.rerankPort,
     rerankReady: st.rerankReady, rerankModel: c.rerankModel, rerankEnabled: c.rerankEnabled,
+    toolsEnabled: c.toolsEnabled !== false, toolMaxRounds: Number(c.toolMaxRounds ?? 2),
     retentionDays: c.retentionDays, maxDocChunks: c.maxDocChunks,
     maxExtractChars: c.maxExtractChars, exportDir: c.exportDir,
     chatModel: c.chatModel, mmproj: c.mmproj, embedModel: c.embedModel, extraModelDirs: c.extraModelDirs || [],
@@ -622,6 +651,8 @@ function safeSettings(user) {
 
 const SETTING_RULES = {
   backend: (v) => ['auto', 'cpu', 'gpu', 'cuda', 'vulkan'].includes(v) ? v : null,
+  toolsEnabled: (v) => typeof v === 'boolean' ? v : null,
+  toolMaxRounds: (v) => Number.isInteger(v) && v >= 0 && v <= 6 ? v : null,
   gpuLayers: (v) => Number.isInteger(v) && v >= 0 && v <= 999 ? v : null,
   temperature: (v) => typeof v === 'number' && v >= 0 && v <= 2 ? v : null,
   maxTokens: (v) => Number.isInteger(v) && v >= 64 && v <= 32768 ? v : null,

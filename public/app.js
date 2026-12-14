@@ -703,6 +703,22 @@ async function sendMessage(editCtx = null) {
   let aborted = false;
   let streamingDone = false;
   let paintTimer = null;
+  let toolNotes = [];
+  let toolEl = null;
+  const renderToolNotes = () => {
+    if (!toolNotes.length) return;
+    if (!toolEl) {
+      toolEl = document.createElement('div');
+      toolEl.className = 'tool-notes';
+      el.insertBefore(toolEl, body);
+    }
+    toolEl.innerHTML = toolNotes.map((t) => {
+      const label = t.ok === false ? '\u062e\u0637\u0627' : t.ok === true ? '\u0627\u0646\u062c\u0627\u0645 \u0634\u062f' : '\u062f\u0631 \u062d\u0627\u0644 \u0627\u062c\u0631\u0627';
+      const arg = t.label ? ' · ' + escapeHtml(t.label) : '';
+      return '<span class="tool-chip' + (t.ok === false ? ' err' : t.ok ? ' ok' : '') + '">\u{1F527} ' + escapeHtml(t.name) + arg + ' <span class="muted">(' + label + ')</span></span>';
+    }).join('');
+  };
+
   const buildThink = () => {
     if (thinkEl) return;
     thinkEl = document.createElement('details');
@@ -782,6 +798,22 @@ async function sendMessage(editCtx = null) {
             renderTokenMeter(usage);
           }
         } else if (name === 'sources') sources = payload;
+        else if (name === 'tool') {
+          if (thinkEl && thinkEl.classList.contains('streaming')) {
+            thinkEl.classList.remove('streaming');
+            thinkEl.querySelector('summary').textContent = '\u067e\u0627\u06cc\u0627\u0646 \u062a\u0641\u06a9\u0631';
+            thinkEl.open = false;
+          }
+          const a = payload.arguments || {};
+          const label = String(a.query || a.expression || a.q || '').slice(0, 60);
+          toolNotes.push({ name: payload.name, label, ok: null });
+          renderToolNotes();
+          if (nearBottom()) $('#messages').scrollTop = $('#messages').scrollHeight;
+        } else if (name === 'tool_result') {
+          const lastTool = toolNotes[toolNotes.length - 1];
+          if (lastTool) lastTool.ok = payload.ok !== false;
+          renderToolNotes();
+        }
         else if (name === 'usage') {
           usage = payload;
           state.lastUsage = usage;

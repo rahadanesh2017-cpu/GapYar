@@ -24,6 +24,8 @@ const DEFAULT_CONFIG = {
   embedModel: 'nomic-embed-text-v1.5.Q5_K_M.gguf',
   rerankModel: 'bge-reranker-v2-m3-q4_k_m.gguf',
   rerankEnabled: true,
+  toolsEnabled: true,
+  toolMaxRounds: 2,
   temperature: 0.3,
   maxTokens: 2048,
   contextSize: 8192,
