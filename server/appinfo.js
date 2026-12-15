@@ -8,7 +8,7 @@ export const APP_INFO = {
   version: pkg.version,
   tagline: 'چت آفلاین با اسناد',
   owner: 'Morteza Nemati',
-  email: 'nemati2008@gmail.com',
+  email: 'Rahadanesh2017@gmail.com',
   copyright: '© 2026 Morteza Nemati',
   rights: 'تمامی حقوق نرم‌افزار و راهنمای کاربری برای مالک محفوظ است.',
 };
