@@ -2661,8 +2661,10 @@ function init() {
   });
 
   addEventListener('resize', updateBackdrop);
-  bootstrap();
 }
 
-init();
+// bootstrap همیشه باید اجرا شود؛ حتی اگر ثبت یک listener خطا بدهد،
+// وگرنه کل UI (منوها، وضعیت مدل، لاگین) از کار می‌افتد.
+try { init(); } catch (err) { console.error('init error:', err); }
+bootstrap();
 
