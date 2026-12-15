@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 (2026-04-10)
+## 1.1.0 (2026-12-15)
 
 ### Added
 - Hybrid RAG search (BM25 + vector) with `rag.hybridAlpha`.
@@ -20,6 +20,7 @@
 - Automated unit tests (`node --test`, 43 tests).
 
 ### Fixed
+- UI freeze on load: a listener on the missing `export-pdf-btn` element crashed `init()` and disabled all menus/status polling; `bootstrap()` now always runs and the PDF export button was added to the header.
 - Vision messages now use data URLs and work with Anthropic content blocks; remote providers are not blocked by missing local `mmproj`.
 - Llama child `spawn` errors are handled (no uncaught crash when binaries are missing).
 
