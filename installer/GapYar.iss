@@ -24,8 +24,9 @@ OutputBaseFilename=GapYar-Setup-{#MyAppVersion}
 Compression=lzma
 SolidCompression=yes
 DiskSpanning=yes
-; Keep each slice under 2 GB so every file fits the GitHub Release asset limit
-DiskSliceSize=1900000000
+; Keep each slice at 400 MB: a dropped connection costs at most ~30 min of
+; retry time, while every file stays well under the 2 GB GitHub Release limit
+DiskSliceSize=400000000
 SlicesPerDisk=1
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64
