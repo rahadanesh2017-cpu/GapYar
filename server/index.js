@@ -846,6 +846,19 @@ async function handleAuth(req, res, p) {
   return json(res, 404, { error: 'not found' });
 }
 
+// Files the browser needs that do not live in public/: pdf.js — taken from the
+// pdf-parse dependency so viewer and ingestion always run the same build — and
+// the shared docsplit helpers, which the viewer imports so a citation is found
+// with exactly the code that located it during ingestion.
+const VENDOR_FILES = {
+  // pdf.js comes from the pdf-parse dependency; the version must match its
+  // default (`version: 'v1.10.100'` in lib/pdf-parse.js) or browser text items
+  // would not line up with the text extracted during ingestion.
+  '/vendor/pdfjs/pdf.js': path.join(APP_ROOT, 'server', 'node_modules', 'pdf-parse', 'lib', 'pdf.js', 'v1.10.100', 'build', 'pdf.js'),
+  '/vendor/pdfjs/pdf.worker.js': path.join(APP_ROOT, 'server', 'node_modules', 'pdf-parse', 'lib', 'pdf.js', 'v1.10.100', 'build', 'pdf.worker.js'),
+  '/vendor/shared/docsplit.js': path.join(APP_ROOT, 'server', 'docsplit.js'),
+};
+
 async function serveStatic(res, p) {
   const filePath = path.normalize(path.join(PUBLIC_DIR, p === '/' ? 'index.html' : p));
   const rel = path.relative(PUBLIC_DIR, filePath);
@@ -891,6 +904,19 @@ async function route(req, res) {
       node: process.versions.node,
       platform: `${process.platform} ${process.arch}`,
     });
+  }
+
+  // Client-side helpers are served straight from the server tree so the browser
+  // and the ingestion pipeline share one implementation (see server/docsplit.js).
+  const vendorFile = VENDOR_FILES[p];
+  if (vendorFile && req.method === 'GET') {
+    try {
+      const data = await fsp.readFile(vendorFile);
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=86400' });
+      return res.end(data);
+    } catch {
+      res.writeHead(404); return res.end('not found');
+    }
   }
 
   if (req.method === 'GET' && !p.startsWith('/api/') && !p.startsWith('/uploads/')) {

@@ -14,6 +14,8 @@
   --bubble: #4f6ef7;
   --code-bg: #f0f2f7;
   --shadow: 0 1px 3px rgba(16, 24, 40, .08);
+  --hl-bg: rgba(79, 110, 247, .22);
+  --hl-line: rgba(79, 110, 247, .85);
 }
 [data-theme="dark"] {
   --bg: #0e1014;
@@ -28,6 +30,8 @@
   --bubble: #3b5bdb;
   --code-bg: #10131a;
   --shadow: 0 1px 3px rgba(0, 0, 0, .4);
+  --hl-bg: rgba(107, 138, 253, .3);
+  --hl-line: rgba(107, 138, 253, .95);
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
@@ -431,6 +435,29 @@ svg { width: 20px; height: 20px; flex: none; }
 .doc-block.target { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .doc-block-head { font-size: 10.5px; font-weight: 700; color: var(--text-2); margin-bottom: 6px; }
 .doc-block-text { font-size: 12.5px; line-height: 1.95; white-space: pre-wrap; word-break: break-word; }
+
+/* ---- in-panel PDF viewer: the cited page with the passage marked ---- */
+.pdf-view { margin-bottom: 10px; scroll-margin-top: 12px; }
+.pdf-bar { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 6px; }
+.pdf-bar .mini {
+  font-size: 11px; line-height: 1.4; padding: 3px 8px; border-radius: 6px;
+  border: 1px solid var(--border); color: var(--accent); background: var(--panel);
+}
+.pdf-bar .mini:hover { background: var(--accent-soft); }
+.pdf-bar .mini:disabled { opacity: .4; cursor: default; }
+.pdf-page-label { font-size: 11px; color: var(--text-2); min-width: 84px; text-align: center; }
+.pdf-stage {
+  max-height: 60vh; overflow: auto; padding: 7px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2);
+}
+.pdf-page-box { position: relative; width: max-content; margin: 0 auto; }
+.pdf-page-box canvas { display: block; background: #fff; box-shadow: var(--shadow); }
+.pdf-hl { position: absolute; inset: 0; pointer-events: none; }
+.pdf-status { font-size: 11px; color: var(--text-2); margin-top: 5px; line-height: 1.7; }
+.doc-hl {
+  position: absolute; box-sizing: border-box; border-radius: 2px;
+  background: var(--hl-bg); border: 1px solid var(--hl-line);
+}
 
 #shutdown-overlay {
   position: fixed; inset: 0; z-index: 100;

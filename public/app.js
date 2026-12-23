@@ -1833,6 +1833,216 @@ async function showAllDocChunks(docId, targetIdx, src) {
   }
 }
 
+/* ---------- in-panel PDF viewer: open the cited page and mark the passage ---------- */
+
+let pdfjsPromise = null;
+function loadPdfjs() {
+  if (!pdfjsPromise) {
+    pdfjsPromise = new Promise((resolve, reject) => {
+      const found = () => window.pdfjsLib || window.pdfjsDistBuildPdf || window['pdfjs-dist/build/pdf'] || null;
+      const done = () => {
+        const lib = found();
+        if (!lib || !lib.getDocument) { reject(new Error('کتابخانهٔ نمایش PDF بارگذاری نشد')); return; }
+        // Without a worker path pdf.js refuses to start; it lives next to the
+        // library itself, which the server serves from the pdf-parse build.
+        const settings = window.PDFJS || lib.PDFJS;
+        if (settings && !settings.workerSrc) settings.workerSrc = '/vendor/pdfjs/pdf.worker.js';
+        resolve(lib);
+      };
+      if (found()) return done();
+      const script = document.createElement('script');
+      script.src = '/vendor/pdfjs/pdf.js';
+      script.onload = done;
+      script.onerror = () => reject(new Error('کتابخانهٔ نمایش PDF در دسترس نیست'));
+      document.head.appendChild(script);
+    });
+  }
+  return pdfjsPromise;
+}
+
+let sharedPromise = null;
+function loadShared() {
+  // Same helpers the ingestion pipeline used, so a citation is located in the
+  // page with exactly the rules that located it in the document.
+  if (!sharedPromise) sharedPromise = import('/vendor/shared/docsplit.js');
+  return sharedPromise;
+}
+
+function buildPdfViewer(r, target) {
+  const box = document.createElement('div');
+  box.className = 'pdf-view';
+
+  const bar = document.createElement('div');
+  bar.className = 'pdf-bar';
+  const stage = document.createElement('div');
+  stage.className = 'pdf-stage';
+  const pageBox = document.createElement('div');
+  pageBox.className = 'pdf-page-box';
+  const canvas = document.createElement('canvas');
+  const marks = document.createElement('div');
+  marks.className = 'pdf-hl';
+  pageBox.append(canvas, marks);
+  stage.appendChild(pageBox);
+  const status = document.createElement('div');
+  status.className = 'pdf-status';
+  box.append(bar, stage, status);
+
+  const st = {
+    pdf: null,
+    total: 0,
+    page: target && target.page ? target.page : 1,
+    fit: true,
+    scale: 1,
+    target,
+    token: 0,
+    dead: false,
+  };
+
+  const label = document.createElement('span');
+  label.className = 'pdf-page-label';
+  const prev = miniButton('قبلی', () => go(st.page - 1));
+  prev.title = 'رفتن به صفحهٔ قبلی';
+  const next = miniButton('بعدی', () => go(st.page + 1));
+  next.title = 'رفتن به صفحهٔ بعدی';
+  const zoomOut = miniButton('−', () => zoom(1 / 1.25));
+  zoomOut.title = 'کوچک‌نمایی';
+  const zoomIn = miniButton('+', () => zoom(1.25));
+  zoomIn.title = 'بزرگ‌نمایی';
+  const fitBtn = miniButton('اندازهٔ صفحه', () => { st.fit = true; draw(); });
+  bar.append(prev, label, next, zoomOut, zoomIn, fitBtn);
+
+  function go(pageNo) {
+    if (!st.pdf) return;
+    st.page = pageNo;
+    draw();
+  }
+
+  function zoom(factor) {
+    if (!st.pdf) return;
+    st.fit = false;
+    st.scale = Math.max(0.25, Math.min(6, st.scale * factor));
+    draw();
+  }
+
+  function fail(message) {
+    st.dead = true;
+    box.innerHTML = '';
+    // Tells the pending scroll in renderDocViewer that this shell is only a
+    // note now, so the jump must land on the cited text block instead.
+    box.dataset.failed = '1';
+    const note = document.createElement('p');
+    note.className = 'muted';
+    note.textContent = 'نمایش داخلی PDF ممکن نشد (' + message + ')؛ متن استخراج‌شده در پایین همین صفحه است.';
+    box.appendChild(note);
+    const cited = document.querySelector('.doc-block.target');
+    if (cited) cited.scrollIntoView({ block: 'start' });
+  }
+
+  async function draw() {
+    if (st.dead || !st.pdf) return;
+    const token = ++st.token;
+    st.page = Math.max(1, Math.min(st.total, st.page));
+    const page = await st.pdf.getPage(st.page);
+    if (token !== st.token) return;
+    const base = page.getViewport(1);
+    const scale = st.fit ? Math.max(0.2, Math.min(5, (stage.clientWidth - 14) / base.width)) : st.scale;
+    st.scale = scale;
+    const viewport = page.getViewport(scale);
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(viewport.width * dpr);
+    canvas.height = Math.round(viewport.height * dpr);
+    canvas.style.width = Math.round(viewport.width) + 'px';
+    canvas.style.height = Math.round(viewport.height) + 'px';
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    await page.render({
+      canvasContext: ctx,
+      viewport,
+      transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0],
+    }).promise;
+    if (token !== st.token) return;
+    label.textContent = 'صفحهٔ ' + st.page + ' از ' + st.total;
+    prev.disabled = st.page <= 1;
+    next.disabled = st.page >= st.total;
+    await mark(page, viewport, token);
+  }
+
+  async function mark(page, viewport, token) {
+    marks.innerHTML = '';
+    const cited = st.target;
+    if (!cited || !cited.content) return;
+    if (cited.page == null) {
+      status.textContent = 'شمارهٔ صفحهٔ این سند ذخیره نشده است (قدیمی)؛ متن منبع در پایین آمده.';
+      return;
+    }
+    if (cited.page !== st.page) {
+      status.textContent = 'منبع این پاسخ در صفحهٔ ' + cited.page + ' است؛ با دکمه‌های قبلی/بعدی به آن صفحه بروید.';
+      return;
+    }
+    let shared;
+    try {
+      shared = await loadShared();
+    } catch {
+      status.textContent = 'محل منبع در فایل PDF قابل نمایش نشد.';
+      return;
+    }
+    const content = await page.getTextContent({ normalizeWhitespace: false, disableCombineTextItems: false });
+    if (token !== st.token) return;
+    const joined = shared.joinPageItems(content.items);
+    const range = shared.findTextRange(joined.text, cited.content);
+    if (!range) {
+      status.textContent = 'متن منبع در این صفحه پیدا نشد؛ متن استخراج‌شده در پایین آمده است.';
+      return;
+    }
+    let count = 0;
+    for (const run of shared.rangeToItemRuns(range, joined.bounds)) {
+      const item = content.items[run.item];
+      if (!item || !item.str) continue;
+      const xs = [];
+      const ys = [];
+      for (const corner of shared.itemCorners(item, run)) {
+        const p = viewport.convertToViewportPoint(corner[0], corner[1]);
+        xs.push(p[0]);
+        ys.push(p[1]);
+      }
+      const left = Math.min(...xs);
+      const top = Math.min(...ys);
+      const width = Math.max(...xs) - left;
+      const height = Math.max(...ys) - top;
+      if (!(width > 0.5 && height > 0.5)) continue;
+      const el = document.createElement('div');
+      el.className = 'doc-hl';
+      el.style.left = left + 'px';
+      el.style.top = top + 'px';
+      el.style.width = width + 'px';
+      el.style.height = height + 'px';
+      marks.appendChild(el);
+      count++;
+    }
+    status.textContent = count
+      ? 'بخش نقل‌قول‌شده در همین صفحه هایلایت شده است.'
+      : 'متن منبع در این صفحه پیدا نشد؛ متن استخراج‌شده در پایین آمده است.';
+  }
+
+  status.textContent = 'در حال بارگذاری PDF…';
+  (async () => {
+    try {
+      const lib = await loadPdfjs();
+      const res = await fetch('/api/documents/' + r.id + '/file');
+      if (!res.ok) throw new Error(res.status === 404 ? 'فایل اصلی این سند در دسترس نیست' : 'باز کردن فایل PDF ناموفق بود');
+      const task = lib.getDocument({ data: new Uint8Array(await res.arrayBuffer()) });
+      st.pdf = task.promise ? await task.promise : await task;
+      st.total = st.pdf.numPages;
+      if (st.page > st.total) st.page = st.total;
+      await draw();
+    } catch (err) {
+      fail(err && err.message ? err.message : 'نمایش PDF ممکن نشد');
+    }
+  })();
+
+  return box;
+}
+
 function renderDocViewer(r, src) {
   const list = $('#source-list');
   list.innerHTML = '';
@@ -1870,7 +2080,20 @@ function renderDocViewer(r, src) {
   if (actions.children.length) head.appendChild(actions);
   view.appendChild(head);
 
-  if (src && src.content) {
+  const showPdf = r.ext === 'pdf' && r.hasFile && !!target;
+  let pdfShell = null;
+  if (showPdf) {
+    // The file itself: the cited page, with the cited passage marked on it.
+    pdfShell = buildPdfViewer(r, target);
+    view.appendChild(pdfShell);
+  }
+
+  if (showPdf) {
+    const label = document.createElement('div');
+    label.className = 'doc-view-label';
+    label.textContent = 'متن استخراج‌شدهٔ سند';
+    view.appendChild(label);
+  } else if (src && src.content) {
     const label = document.createElement('div');
     label.className = 'doc-view-label';
     label.textContent = 'متنی که منبع این پاسخ بوده است';
@@ -1905,10 +2128,13 @@ function renderDocViewer(r, src) {
   list.appendChild(view);
 
   requestAnimationFrame(() => {
-    const el = view.querySelector('.doc-block.target');
-    // 'start' keeps the block header (بخش · صفحه) visible even when the block
-    // is taller than the panel, which 'center' would push off-screen.
-    if (el) el.scrollIntoView({ block: 'start' });
+    const block = view.querySelector('.doc-block.target');
+    // The PDF shell wins when it can actually show the file (a failed viewer
+    // flags itself and leaves only a note, so the cited block is the anchor
+    // then). 'start' keeps the block header (بخش · صفحه) visible even for
+    // blocks taller than the panel, unlike 'center'.
+    const anchor = pdfShell && pdfShell.isConnected && !pdfShell.dataset.failed ? pdfShell : block;
+    if (anchor) anchor.scrollIntoView({ block: 'start' });
   });
 }
 
