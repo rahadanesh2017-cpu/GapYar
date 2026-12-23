@@ -508,7 +508,7 @@ function appendMessageEl(m) {
         chip.className = 'source-chip';
         chip.textContent = '[' + s.n + '] ' + s.docName;
         chip.title = s.content.slice(0, 200);
-        chip.addEventListener('click', () => showSources(m.sources, s.n));
+        chip.addEventListener('click', () => openSource(m.sources, s));
         row.appendChild(chip);
       }
       el.appendChild(row);
@@ -863,7 +863,7 @@ async function sendMessage(editCtx = null) {
       chip.className = 'source-chip';
       chip.textContent = '[' + s.n + '] ' + s.docName;
       chip.title = s.content.slice(0, 240);
-      chip.addEventListener('click', () => showSources(sources, s.n));
+      chip.addEventListener('click', () => openSource(sources, s));
       row.appendChild(chip);
     }
     el.appendChild(row);
@@ -1755,7 +1755,7 @@ function linkCitations(body, sources) {
       btn.textContent = '[' + n + ']';
       if (src) {
         btn.title = src.docName + '\n' + src.content.slice(0, 240);
-        btn.addEventListener('click', () => showSources(sources, n));
+        btn.addEventListener('click', () => openSource(sources, src));
       } else {
         btn.disabled = true;
       }
@@ -1785,6 +1785,131 @@ function showSources(sources, highlight) {
     list.appendChild(card);
     if (s.n === highlight) setTimeout(() => card.scrollIntoView({ block: 'nearest' }), 50);
   }
+}
+
+// A citation opens the whole file and scrolls to the part it came from.
+// Sources saved before this feature only carry a snippet, so they keep the old
+// card-only behaviour.
+function openSource(sources, s) {
+  if (s && s.docId) showDocChunks(s.docId, Number(s.idx) || 0, s);
+  else showSources(sources, s ? s.n : undefined);
+}
+
+function sourceFailed(src, message) {
+  const list = $('#source-list');
+  if (src && src.content) { showSources([src], src.n); return; }
+  list.innerHTML = '';
+  const p = document.createElement('p');
+  p.className = 'muted';
+  p.textContent = 'نمایش فایل ممکن نشد: ' + message;
+  list.appendChild(p);
+}
+
+async function showDocChunks(docId, targetIdx, src) {
+  $('#app').classList.remove('docs-closed');
+  updateBackdrop();
+  switchTab('sources');
+  const list = $('#source-list');
+  list.innerHTML = '<p class="muted">در حال باز کردن فایل…</p>';
+  try {
+    const r = await api('/api/documents/' + docId + '/chunk?idx=' + targetIdx + '&around=15');
+    renderDocViewer(r, src);
+  } catch (err) {
+    sourceFailed(src, err.message);
+  }
+}
+
+async function showAllDocChunks(docId, targetIdx, src) {
+  const list = $('#source-list');
+  list.innerHTML = '<p class="muted">در حال بارگذاری کل فایل…</p>';
+  try {
+    const r = await api('/api/documents/' + docId + '/chunks');
+    r.target = targetIdx;
+    r.from = 0;
+    r.to = Math.max(0, r.total - 1);
+    renderDocViewer(r, src);
+  } catch (err) {
+    sourceFailed(src, err.message);
+  }
+}
+
+function renderDocViewer(r, src) {
+  const list = $('#source-list');
+  list.innerHTML = '';
+  const view = document.createElement('div');
+  view.className = 'doc-view';
+
+  const head = document.createElement('div');
+  head.className = 'doc-view-head';
+  const title = document.createElement('div');
+  title.className = 'doc-view-title';
+  title.textContent = r.name;
+  head.appendChild(title);
+
+  const chunks = r.chunks || [];
+  const target = chunks.find((c) => c.idx === r.target) || chunks[0] || null;
+  const meta = document.createElement('div');
+  meta.className = 'doc-view-meta';
+  const bits = [r.total + ' بخش'];
+  if (target && target.page != null) bits.push('صفحهٔ ' + target.page);
+  if (chunks.length && (r.from > 0 || r.to < r.total - 1)) bits.push('نمایش بخش‌های ' + (r.from + 1) + ' تا ' + (r.to + 1));
+  meta.textContent = bits.join(' · ');
+  head.appendChild(meta);
+
+  const actions = document.createElement('div');
+  actions.className = 'doc-view-actions';
+  if (r.ext === 'pdf' && r.hasFile) {
+    const page = target && target.page != null ? target.page : 1;
+    actions.appendChild(miniButton(r.hasPage ? 'باز کردن PDF در صفحهٔ ' + page : 'باز کردن PDF', () => {
+      window.open('/api/documents/' + r.id + '/file#page=' + page, '_blank', 'noopener');
+    }));
+  }
+  if (chunks.length && (r.from > 0 || r.to < r.total - 1)) {
+    actions.appendChild(miniButton('نمایش همهٔ ' + r.total + ' بخش', () => showAllDocChunks(r.id, target ? target.idx : r.target, src)));
+  }
+  if (actions.children.length) head.appendChild(actions);
+  view.appendChild(head);
+
+  if (src && src.content) {
+    const label = document.createElement('div');
+    label.className = 'doc-view-label';
+    label.textContent = 'متنی که منبع این پاسخ بوده است';
+    view.appendChild(label);
+    const echo = document.createElement('div');
+    echo.className = 'source-card highlight';
+    echo.innerHTML = '<div class="head"><span class="n"></span><span class="doc"></span><span class="score"></span></div><div class="text"></div>';
+    echo.querySelector('.n').textContent = src.n;
+    echo.querySelector('.doc').textContent = src.docName;
+    echo.querySelector('.score').textContent = typeof src.score === 'number' ? Math.round(src.score * 100) + '٪' : '';
+    const text = src.content.length > 900 ? src.content.slice(0, 900) + '…' : src.content;
+    echo.querySelector('.text').textContent = text;
+    view.appendChild(echo);
+  }
+
+  const blocks = document.createElement('div');
+  blocks.className = 'doc-blocks';
+  for (const c of chunks) {
+    const block = document.createElement('div');
+    block.className = 'doc-block' + (target && c.idx === target.idx ? ' target' : '');
+    const headEl = document.createElement('div');
+    headEl.className = 'doc-block-head';
+    headEl.textContent = 'بخش ' + (c.idx + 1) + (c.page != null ? ' · صفحهٔ ' + c.page : '');
+    const body = document.createElement('div');
+    body.className = 'doc-block-text';
+    body.textContent = c.content;
+    block.appendChild(headEl);
+    block.appendChild(body);
+    blocks.appendChild(block);
+  }
+  view.appendChild(blocks);
+  list.appendChild(view);
+
+  requestAnimationFrame(() => {
+    const el = view.querySelector('.doc-block.target');
+    // 'start' keeps the block header (بخش · صفحه) visible even when the block
+    // is taller than the panel, which 'center' would push off-screen.
+    if (el) el.scrollIntoView({ block: 'start' });
+  });
 }
 
 function switchTab(tab) {

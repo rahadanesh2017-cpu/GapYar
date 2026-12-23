@@ -412,6 +412,26 @@ svg { width: 20px; height: 20px; flex: none; }
 .source-card .text { font-size: 12px; line-height: 1.9; color: var(--text-2); white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow-y: auto; }
 .muted { color: var(--text-2); font-size: 12.5px; line-height: 1.9; }
 
+/* ---- document viewer: citation -> the file it came from ---- */
+.doc-view-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.doc-view-title { font-size: 13px; font-weight: 700; word-break: break-word; }
+.doc-view-meta { font-size: 11px; color: var(--text-2); }
+.doc-view-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-inline-start: auto; }
+.doc-view-actions .mini {
+  font-size: 10.5px; padding: 4px 8px; border-radius: 6px; white-space: nowrap;
+  border: 1px solid var(--border); color: var(--accent); background: var(--panel);
+}
+.doc-view-actions .mini:hover { background: var(--accent-soft); }
+.doc-view-label { font-size: 11px; color: var(--text-2); margin-bottom: 5px; }
+.doc-block {
+  border: 1px solid var(--border); border-radius: 10px;
+  padding: 10px 12px; margin-bottom: 8px; background: var(--panel-2);
+  scroll-margin-top: 12px;
+}
+.doc-block.target { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.doc-block-head { font-size: 10.5px; font-weight: 700; color: var(--text-2); margin-bottom: 6px; }
+.doc-block-text { font-size: 12.5px; line-height: 1.95; white-space: pre-wrap; word-break: break-word; }
+
 #shutdown-overlay {
   position: fixed; inset: 0; z-index: 100;
   background: var(--bg); color: var(--text);

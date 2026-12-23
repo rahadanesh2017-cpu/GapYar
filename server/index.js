@@ -137,6 +137,28 @@ function attachedDocIds(convId) {
   return db.prepare('SELECT doc_id FROM conversation_documents WHERE conv_id = ?').all(convId).map((r) => r.doc_id);
 }
 
+// A document is readable by its owner, or by members of the project it belongs to.
+function canReadDoc(doc, userId) {
+  if (String(doc.user_id || '') === String(userId)) return true;
+  return Boolean(doc.project_id && canReadProject(doc.project_id, userId));
+}
+
+function docHasPages(docId) {
+  return Boolean(db.prepare('SELECT 1 AS x FROM chunks WHERE doc_id = ? AND page IS NOT NULL LIMIT 1').get(docId));
+}
+
+function docChunkPayload(doc, rows) {
+  return {
+    id: doc.id,
+    name: doc.name,
+    ext: doc.ext,
+    total: db.prepare('SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ?').get(doc.id).n,
+    hasPage: docHasPages(doc.id),
+    hasFile: doc.ext === 'pdf' && fs.existsSync(path.join(UPLOADS_DIR, `${doc.id}.pdf`)),
+    chunks: rows.map((r) => ({ idx: r.idx, content: r.content, page: r.page ?? null })),
+  };
+}
+
 const DOC_WIDE_RE = /(ترجمه|برگردان|خلاصه|چکیده|تحلیل|بررسی|این\s*(?:فایل|سند|مدرک)|متن\s*(?:فایل|سند)|محتوای\s*(?:فایل|سند)|کل\s*(?:فایل|سند)|از\s*(?:فایل|سند)|داخل\s*(?:فایل|سند)|\b(?:translate|translation|summari[sz]e|summary|analy[sz]e|this (?:file|document)|attached (?:file|document)|the (?:whole )?(?:file|document))\b)/i;
 const FILE_REF_RE = /(?:(?:این|همین)\s*(?:فایل|سند|مدرک)|(?:متن|محتوای|کل|داخل|از)\s*(?:این\s*)?(?:فایل|سند|مدرک)|(?:فایل|سند|مدرک)\s*(?:پیوست|ضمیمه|را|رو)|\b(?:this|the|attached)\s+(?:file|document)|(?:file|document)\s+(?:attached|above)\b)/i;
 const REFUSAL_RE = /(?:ارسال نکرده|به فایل.{0,20}دسترسی ندارم|دسترسی به (?:فایل|سند) ندارم|you (?:have not|haven't) (?:sent|provided)|(?:cannot|can't) access (?:the )?(?:file|document))/i;
@@ -146,6 +168,20 @@ function documentWideIntent(text) {
   if (FILE_REF_RE.test(value)) return true;
   if (/(?:این|همین)\s*(?:کد|پیام|پاسخ|جمله|پاراگراف)/i.test(value)) return false;
   return DOC_WIDE_RE.test(value);
+}
+
+// Shape a source for the client and for storage: keep the document id and the
+// chunk index so the UI can open the file at the exact part that was cited.
+function publicSources(list) {
+  return list.map((s, i) => ({
+    n: i + 1,
+    docName: s.docName,
+    content: s.content,
+    score: s.score,
+    docId: s.docId ?? null,
+    idx: s.idx ?? null,
+    page: s.page ?? null,
+  }));
 }
 
 function buildDocumentSources(docIds, budgetChars) {
@@ -158,7 +194,7 @@ function buildDocumentSources(docIds, budgetChars) {
   let totalChunks = 0;
   let includedChunks = 0;
   for (const doc of docs) {
-    const rows = db.prepare('SELECT idx, content FROM chunks WHERE doc_id = ? ORDER BY idx').all(doc.id);
+    const rows = db.prepare('SELECT idx, content, page FROM chunks WHERE doc_id = ? ORDER BY idx').all(doc.id);
     if (!rows.length) continue;
     totalChunks += rows.length;
     let selected = rows;
@@ -181,9 +217,13 @@ function buildDocumentSources(docIds, budgetChars) {
     includedChunks += selected.length;
     let current = '';
     let prevIdx = null;
+    let firstIdx = null;
+    let firstPage = null;
     const flush = () => {
-      if (current.trim()) sources.push({ docName: doc.name, content: current.trim(), score: 1 });
+      if (current.trim()) sources.push({ docName: doc.name, content: current.trim(), score: 1, docId: doc.id, idx: firstIdx, page: firstPage });
       current = '';
+      firstIdx = null;
+      firstPage = null;
     };
     for (const row of selected) {
       if (prevIdx !== null && row.idx !== prevIdx + 1) {
@@ -193,6 +233,7 @@ function buildDocumentSources(docIds, budgetChars) {
       prevIdx = row.idx;
       if (!piece) continue;
       if (current && current.length + piece.length + 2 > 4200) flush();
+      if (firstIdx === null) { firstIdx = row.idx; firstPage = row.page ?? null; }
       current += (current ? '\n\n' : '') + piece;
     }
     flush();
@@ -518,7 +559,7 @@ async function streamChat(res, { conversationId, message, useRag, images, editMe
     captureFromMessage({ userId: conv.user_id, projectId: memProject, conversationId, message });
     const memories = listMemories(conv.user_id, memProject, 40);
     const msgs = buildMessages(history, sources, agent, docContext, memories);
-    send('sources', sources.map((s, i) => ({ n: i + 1, docName: s.docName, content: s.content, score: s.score })));
+    send('sources', publicSources(sources));
 
     let full = '';
     let reasoning = '';
@@ -582,7 +623,7 @@ async function streamChat(res, { conversationId, message, useRag, images, editMe
     let messageId = null;
     if (full) {
       const result = db.prepare('INSERT INTO messages (conv_id, role, content, reasoning, sources, prompt_tokens, completion_tokens, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(conversationId, 'assistant', full, reasoning || null, sources.length ? JSON.stringify(sources.map((s, i) => ({ n: i + 1, docName: s.docName, content: s.content, score: s.score }))) : null, usage ? usage.prompt_tokens : null, usage ? usage.completion_tokens : null, Date.now());
+        .run(conversationId, 'assistant', full, reasoning || null, sources.length ? JSON.stringify(publicSources(sources)) : null, usage ? usage.prompt_tokens : null, usage ? usage.completion_tokens : null, Date.now());
       messageId = Number(result.lastInsertRowid);
       db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(Date.now(), conversationId);
     }
@@ -1384,6 +1425,48 @@ async function route(req, res) {
     res.end(data);
     return;
   }
+  // ---- document viewer: open a file from a citation and jump to the cited part ----
+  const docChunksMatch = p.match(/^\/api\/documents\/([\w-]+)\/chunks$/);
+  if (docChunksMatch && req.method === 'GET') {
+    const doc = db.prepare('SELECT id, user_id, project_id, name, ext FROM documents WHERE id = ?').get(docChunksMatch[1]);
+    if (!doc || !canReadDoc(doc, user.id)) return json(res, 404, { error: 'سند یافت نشد' });
+    const rows = db.prepare('SELECT idx, content, page FROM chunks WHERE doc_id = ? ORDER BY idx').all(doc.id);
+    return json(res, 200, docChunkPayload(doc, rows));
+  }
+
+  const docChunkMatch = p.match(/^\/api\/documents\/([\w-]+)\/chunk$/);
+  if (docChunkMatch && req.method === 'GET') {
+    const doc = db.prepare('SELECT id, user_id, project_id, name, ext FROM documents WHERE id = ?').get(docChunkMatch[1]);
+    if (!doc || !canReadDoc(doc, user.id)) return json(res, 404, { error: 'سند یافت نشد' });
+    const total = db.prepare('SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ?').get(doc.id).n;
+    const target = Math.max(0, Math.min(Math.max(0, total - 1), Number(url.searchParams.get('idx')) || 0));
+    const around = Math.max(1, Math.min(60, Number(url.searchParams.get('around')) || 15));
+    const from = Math.max(0, target - around);
+    const to = Math.min(Math.max(0, total - 1), target + around);
+    const rows = db.prepare('SELECT idx, content, page FROM chunks WHERE doc_id = ? AND idx >= ? AND idx <= ? ORDER BY idx').all(doc.id, from, to);
+    return json(res, 200, { ...docChunkPayload(doc, rows), target, from, to });
+  }
+
+  const docFileMatch = p.match(/^\/api\/documents\/([\w-]+)\/file$/);
+  if (docFileMatch && req.method === 'GET') {
+    const doc = db.prepare('SELECT id, user_id, project_id, name, ext FROM documents WHERE id = ?').get(docFileMatch[1]);
+    if (!doc || !canReadDoc(doc, user.id)) return json(res, 404, { error: 'سند یافت نشد' });
+    if (doc.ext !== 'pdf') return json(res, 415, { error: 'پیش‌نمایش فایل اصلی فقط برای PDF موجود است' });
+    let data;
+    try {
+      data = await fsp.readFile(path.join(UPLOADS_DIR, `${doc.id}.pdf`));
+    } catch {
+      return json(res, 404, { error: 'فایل اصلی این سند در دسترس نیست' });
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/pdf',
+      'Content-Length': data.length,
+      'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(doc.name)}`,
+      'Cache-Control': 'private, max-age=300',
+    });
+    return res.end(data);
+  }
+
   const docMatch = p.match(/^\/api\/documents\/([\w-]+)$/);
   if (docMatch && req.method === 'DELETE') {
     const doc = db.prepare('SELECT id, ext FROM documents WHERE id = ? AND user_id = ?').get(docMatch[1], user.id);

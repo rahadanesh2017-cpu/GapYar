@@ -6,6 +6,7 @@ import { loadConfig } from './config.js';
 import { embed, rerank } from './llama.js';
 import { tokenize, buildBM25Index, bm25Score } from './textutil.js';
 import { queryVariants } from './queryexpand.js';
+import { PAGE_MARK, normalizePdfText, pdfPageMap, pageLocator } from './docsplit.js';
 
 export { tokenize, buildBM25Index, bm25Score };
 
@@ -62,6 +63,33 @@ async function extractText(filePath, ext) {
   if (text.length > cfg.maxExtractChars) text = text.slice(0, cfg.maxExtractChars);
   return text;
 }
+
+// pdf-parse concatenates the pages itself, so ask it to append a marker after
+// every page. The marker is stripped again before chunking, which keeps the
+// extracted text byte-identical to what we produced before.
+function markedPageRender(pageData) {
+  const renderOptions = { normalizeWhitespace: false, disableCombineTextItems: false };
+  return pageData.getTextContent(renderOptions).then((textContent) => {
+    let lastY;
+    let text = '';
+    for (const item of textContent.items) {
+      if (lastY == item.transform[5] || !lastY) text += item.str;
+      else text += '\n' + item.str;
+      lastY = item.transform[5];
+    }
+    return text + PAGE_MARK;
+  });
+}
+
+/** Extract a PDF together with the character offset where each page starts. */
+async function extractPdfPages(filePath) {
+  const { default: pdf } = await import('pdf-parse/lib/pdf-parse.js');
+  const buf = await fs.readFile(filePath);
+  const data = await pdf(new Uint8Array(buf), { pagerender: markedPageRender });
+  const marked = String(data.text || '');
+  return { text: normalizePdfText(marked), pageMap: pdfPageMap(marked) };
+}
+
 
 let ocrWorker = null;
 async function ocr(filePath) {
@@ -211,7 +239,7 @@ export function invalidateVectorCache() { vectorCache = null; }
 function loadVectors() {
   if (vectorCache) return vectorCache;
   const rows = db.prepare(`
-    SELECT c.id, c.doc_id, c.idx, c.content, c.embedding, d.name AS doc_name
+    SELECT c.id, c.doc_id, c.idx, c.content, c.page, c.embedding, d.name AS doc_name
     FROM chunks c JOIN documents d ON d.id = c.doc_id
     WHERE d.status = 'ready' AND c.embedding IS NOT NULL
   `).all();
@@ -222,7 +250,7 @@ function loadVectors() {
     norm = Math.sqrt(norm) || 1;
     const normalized = new Float32Array(vec.length);
     for (let i = 0; i < vec.length; i++) normalized[i] = vec[i] / norm;
-    return { id: r.id, docId: r.doc_id, docName: r.doc_name, idx: r.idx, content: r.content, vec: normalized };
+    return { id: r.id, docId: r.doc_id, docName: r.doc_name, idx: r.idx, page: r.page ?? null, content: r.content, vec: normalized };
   });
   return vectorCache;
 }
@@ -302,22 +330,34 @@ export async function search(query, docIds = null, k = null, minScore = null) {
 export async function ingestDocument(docId, filePath, name, ext) {
   try {
     const cfg = loadConfig();
-    const ragCfg = cfg.rag || {};
-    const text = await extractText(filePath, ext);
+    let text;
+    let pageMap = null;
+    if (ext === 'pdf') {
+      const out = await extractPdfPages(filePath);
+      text = out.text;
+      pageMap = out.pageMap;
+      if (text.length > cfg.maxExtractChars) text = text.slice(0, cfg.maxExtractChars);
+    } else {
+      text = await extractText(filePath, ext);
+    }
     const chunks = chunkText(text, CODE_EXTS.has(ext), name, ext);
     if (!chunks.length) throw new Error('متن قابل استخراجی یافت نشد');
-    const insert = db.prepare('INSERT INTO chunks (doc_id, idx, content, embedding) VALUES (?, ?, ?, ?)');
+    const pageOf = pageMap ? pageLocator(text, chunks, pageMap) : null;
+    const insert = db.prepare('INSERT INTO chunks (doc_id, idx, content, embedding, page) VALUES (?, ?, ?, ?, ?)');
     for (let i = 0; i < chunks.length; i += 8) {
       const batch = chunks.slice(i, i + 8);
       const vectors = await embedWithRetry(batch);
       for (let j = 0; j < batch.length; j++) {
-        insert.run(docId, i + j, batch[j], Buffer.from(Float32Array.from(vectors[j]).buffer));
+        const idx = i + j;
+        insert.run(docId, idx, batch[j], Buffer.from(Float32Array.from(vectors[j]).buffer), pageOf ? pageOf(idx) : null);
       }
       db.prepare('UPDATE documents SET chunks = ? WHERE id = ?').run(i + batch.length, docId);
     }
     db.prepare("UPDATE documents SET status = 'ready', error = NULL, chunks = ? WHERE id = ?").run(chunks.length, docId);
     invalidateVectorCache();
-    fs.unlink(filePath).catch(() => {});
+    // The original PDF is kept so the UI can open it at the cited page;
+    // every other format is only needed for extraction.
+    if (ext !== 'pdf') fs.unlink(filePath).catch(() => {});
   } catch (err) {
     db.prepare("UPDATE documents SET status = 'error', error = ? WHERE id = ?").run(String(err.message || err).slice(0, 500), docId);
   }
