@@ -1018,7 +1018,12 @@ async function toggleDocAttachment(docId, attached) {
 
 async function uploadFiles(files) {
   const projParam = state.activeProjectId ? '&project_id=' + encodeURIComponent(state.activeProjectId) : '';
+  const maxMb = Number(state.settings?.maxUploadMb) || 200;
   for (const file of files) {
+    if (file.size > maxMb * 1024 * 1024) {
+      alert('خطا در آپلود «' + file.name + '»: حجم فایل بیش از حد مجاز است (حداکثر ' + maxMb + ' مگابایت).');
+      continue;
+    }
     try {
       await api('/api/documents?name=' + encodeURIComponent(file.name) + projParam, { method: 'POST', body: file });
     } catch (err) {
@@ -1031,6 +1036,11 @@ async function uploadFiles(files) {
 async function uploadToChat(files) {
   const list = [...files];
   if (!list.length) return;
+  const maxMb = Number(state.settings?.maxUploadMb) || 200;
+  const tooBig = list.filter((f) => f.size > maxMb * 1024 * 1024);
+  for (const f of tooBig) toast('«' + f.name + '» بزرگ‌تر از حد مجاز است (حداکثر ' + maxMb + ' مگابایت).');
+  const okList = list.filter((f) => f.size <= maxMb * 1024 * 1024);
+  if (!okList.length) return;
   if (!state.activeId) {
     const c = await api('/api/conversations', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1045,7 +1055,7 @@ async function uploadToChat(files) {
     await loadConversations();
   }
   let added = 0;
-  for (const file of list) {
+  for (const file of okList) {
     try {
       const r = await api('/api/documents?name=' + encodeURIComponent(file.name), { method: 'POST', body: file });
       await api('/api/conversations/' + state.activeId + '/documents', {
@@ -2197,7 +2207,10 @@ function renderGeneralSettings() {
     </div>
     <div class="set-section-title">پردازش اسناد</div>
     <div class="set-row">
+      <div class="set-field"><label>حداکثر حجم آپلود (مگابایت)</label><input id="set-maxUploadMb" type="number" min="10" max="2000" value="${s.maxUploadMb ?? 200}"${dis}></div>
       <div class="set-field"><label>حداکثر بخش‌های هر سند</label><input id="set-maxDocChunks" type="number" value="${s.maxDocChunks}"${dis}></div>
+    </div>
+    <div class="set-row">
       <div class="set-field"><label>حداکثر نویسهٔ استخراج</label><input id="set-maxExtractChars" type="number" value="${s.maxExtractChars}"${dis}></div>
     </div>
     <div class="set-field">
@@ -2239,7 +2252,7 @@ async function saveSettings() {
     backend: val('backend'), gpuLayers: num('gpuLayers'),
     temperature: num('temperature'), maxTokens: num('maxTokens'),
     contextSize: num('contextSize'), chatIdleMinutes: num('chatIdleMinutes'), threads: num('threads'),
-    maxDocChunks: num('maxDocChunks'), maxExtractChars: num('maxExtractChars'),
+    maxUploadMb: num('maxUploadMb'), maxDocChunks: num('maxDocChunks'), maxExtractChars: num('maxExtractChars'),
     retentionDays: num('retentionDays'), exportDir: val('exportDir'),
     host: val('host'), port: num('port'), chatPort: num('chatPort'),
     embedPort: num('embedPort'), rerankPort: num('rerankPort'), apiKey: val('apiKey'),

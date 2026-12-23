@@ -57,13 +57,65 @@ function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let done = false;
+    const fail = (err) => {
+      if (done) return;
+      done = true;
+      // Drain so the client can receive our error response instead of a broken connection.
+      req.resume();
+      reject(err);
+    };
     req.on('data', (c) => {
+      if (done) return;
       size += c.length;
-      if (size > limit) { reject(new Error('body too large')); req.destroy(); return; }
+      if (size > limit) {
+        const err = new Error('body too large');
+        err.status = 413;
+        err.limit = limit;
+        err.size = size;
+        fail(err);
+        return;
+      }
       chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    req.on('end', () => { if (!done) { done = true; resolve(Buffer.concat(chunks)); } });
+    req.on('error', (err) => fail(err));
+  });
+}
+
+function readBodyToFile(req, limit, filePath) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    let done = false;
+    const out = fs.createWriteStream(filePath);
+    const cleanup = () => { try { out.destroy(); } catch {} fs.unlink(filePath, () => {}); };
+    const fail = (err) => {
+      if (done) return;
+      done = true;
+      cleanup();
+      req.resume();
+      reject(err);
+    };
+    req.on('data', (c) => {
+      if (done) return;
+      size += c.length;
+      if (size > limit) {
+        const err = new Error('body too large');
+        err.status = 413;
+        err.limit = limit;
+        err.size = size;
+        fail(err);
+        return;
+      }
+      if (!out.write(c)) req.pause();
+    });
+    out.on('drain', () => { if (!done) req.resume(); });
+    out.on('error', (err) => fail(err));
+    req.on('end', () => {
+      if (done) return;
+      out.end(() => { if (!done) { done = true; resolve(size); } });
+    });
+    req.on('error', (err) => fail(err));
   });
 }
 
@@ -700,7 +752,7 @@ function safeSettings(user) {
     rerankReady: st.rerankReady, rerankModel: c.rerankModel, rerankEnabled: c.rerankEnabled,
     toolsEnabled: c.toolsEnabled !== false, toolMaxRounds: Number(c.toolMaxRounds ?? 2),
     retentionDays: c.retentionDays, maxDocChunks: c.maxDocChunks,
-    maxExtractChars: c.maxExtractChars, exportDir: c.exportDir,
+    maxExtractChars: c.maxExtractChars, maxUploadMb: c.maxUploadMb ?? 200, exportDir: c.exportDir,
     chatModel: c.chatModel, mmproj: c.mmproj, embedModel: c.embedModel, extraModelDirs: c.extraModelDirs || [],
     whisperModel: c.whisperModel, whisperLang: c.whisperLang, whisperPort: c.whisperPort, whisperThreads: c.whisperThreads,
     dataRoot: DATA_ROOT, appRoot: APP_ROOT,
@@ -726,6 +778,7 @@ const SETTING_RULES = {
   retentionDays: (v) => Number.isInteger(v) && v >= 0 && v <= 3650 ? v : null,
   maxDocChunks: (v) => Number.isInteger(v) && v >= 10 && v <= 5000 ? v : null,
   maxExtractChars: (v) => Number.isInteger(v) && v >= 1000 && v <= 50000000 ? v : null,
+  maxUploadMb: (v) => Number.isInteger(v) && v >= 10 && v <= 2000 ? v : null,
   apiKey: (v) => typeof v === 'string' && v.length <= 200 ? v : null,
   exportDir: (v) => typeof v === 'string' && v.length > 0 && v.length <= 300 && !v.includes('..') ? v : null,
   host: (v) => typeof v === 'string' && /^[\w.:-]{1,100}$/.test(v) ? v : null,
@@ -1358,14 +1411,26 @@ async function route(req, res) {
     const name = url.searchParams.get('name') || 'file';
     const ext = supportedExt(name);
     if (!ext) return json(res, 415, { error: 'این نوع فایل پشتیبانی نمی‌شود' });
-    const body = await readBody(req, 40 * 1024 * 1024);
-    if (!body.length) return json(res, 400, { error: 'فایل خالی است' });
+    const maxUploadMb = Math.max(10, Number(loadConfig().maxUploadMb) || 200);
+    const limit = maxUploadMb * 1024 * 1024;
     const id = randomUUID();
     const filePath = path.join(UPLOADS_DIR, `${id}.${ext}`);
-    await fsp.writeFile(filePath, body);
+    let size = 0;
+    try {
+      size = await readBodyToFile(req, limit, filePath);
+    } catch (err) {
+      if (err && (err.status === 413 || err.message === 'body too large')) {
+        return json(res, 413, { error: `حجم فایل بیش از حد مجاز است (حداکثر ${maxUploadMb} مگابایت).` });
+      }
+      throw err;
+    }
+    if (!size) {
+      try { await fsp.unlink(filePath); } catch {}
+      return json(res, 400, { error: 'فایل خالی است' });
+    }
     const projectId = url.searchParams.get('project_id') || null;
     db.prepare('INSERT INTO documents (id, name, ext, size, created_at, user_id, project_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(id, name, ext, body.length, Date.now(), user.id, projectId);
+      .run(id, name, ext, size, Date.now(), user.id, projectId);
     if (projectId) {
       const proj = db.prepare('SELECT id FROM projects WHERE id = ? AND user_id = ?').get(projectId, user.id);
       if (proj) {
@@ -1877,8 +1942,17 @@ async function waitForEmbed() {
 const server = http.createServer((req, res) => {
   route(req, res).catch((err) => {
     console.error(err);
-    if (!res.headersSent) json(res, 500, { error: String(err.message || err) });
-    else res.end();
+    if (!res.headersSent) {
+      if (err && (err.status === 413 || err.code === 'BODY_TOO_LARGE' || err.message === 'body too large')) {
+        const limitMb = err.limit ? Math.round(err.limit / (1024 * 1024)) : null;
+        const msg = limitMb
+          ? `حجم فایل بیش از حد مجاز است (حداکثر ${limitMb} مگابایت).`
+          : 'حجم فایل بیش از حد مجاز است.';
+        json(res, 413, { error: msg });
+      } else {
+        json(res, 500, { error: String(err.message || err) });
+      }
+    } else res.end();
   });
 });
 

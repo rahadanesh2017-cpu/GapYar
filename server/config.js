@@ -34,6 +34,7 @@ const DEFAULT_CONFIG = {
   retentionDays: 0,
   maxDocChunks: 400,
   maxExtractChars: 2000000,
+  maxUploadMb: 200,
   exportDir: 'exports',
   activeProvider: 'local',
   providers: [
