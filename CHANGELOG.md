@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.1 (2026-12-30)
+
+### Added
+- Folder scanning for documents (`/api/documents/scan`) with asynchronous background jobs, live progress, cancel support and an `x of y` match count.
+- Bulk document import from a scanned folder (`/api/documents/import`), with content-hash duplicate detection (SHA-256), optional replacement, and source relative path shown per document.
+- Index queue controls: priority for single uploads/retries, cancel queued/running documents, retry all failed/cancelled documents, queue count badge on the Docs tab, and completion toast.
+- Smart folder selection: extension/size/date filters, sorting, and "new/changed since last scan" selection; selected-size total with a confirmation above 1 GB; inline per-file errors with retry.
+- Drag-and-drop folder upload via `webkitGetAsEntry`; create a project directly from a scanned folder ("همین پوشه را پروژه کن").
+- Admin-only folder scanning by default, with a new `usersCanScanFolders` setting to allow regular users.
+- Small incremental update package builder (`installer/build-update.mjs`) that packages only runtime files changed between two git refs using Inno Setup; About update check now prefers the `GapYar-Update-*.exe` release asset when present.
+
+### Fixed
+- Single-file upload now enforces the configured size limit and returns clearer size-limit errors.
+- Opening a source file in the Sources tab scrolls to and highlights the quoted chunk/page (inline PDF viewer).
+
 ## 1.1.0 (2026-12-15)
 
 ### Added

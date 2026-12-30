@@ -18,6 +18,21 @@ export function isNewerVersion(a, b) {
   return false;
 }
 
+export function pickUpdateAsset(assets) {
+  if (!Array.isArray(assets)) return null;
+  const asset = assets.find((a) => a
+    && typeof a.name === 'string'
+    && /^GapYar-Update-\d+(?:\.\d+)*\.exe$/i.test(a.name)
+    && typeof a.browser_download_url === 'string'
+    && a.browser_download_url);
+  if (!asset) return null;
+  return {
+    name: asset.name,
+    url: asset.browser_download_url,
+    size: Number(asset.size) || 0,
+  };
+}
+
 export async function checkForUpdates() {
   try {
     const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
@@ -34,6 +49,7 @@ export async function checkForUpdates() {
       name: release.name || '',
       htmlUrl: release.html_url || '',
       notes: String(release.body || '').slice(0, 500),
+      update: pickUpdateAsset(release.assets),
     };
   } catch (err) {
     return { current: CURRENT_VERSION, latest: null, error: String(err.message || err) };

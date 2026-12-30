@@ -3338,7 +3338,16 @@ async function checkUpdates() {
     if (r.error) {
       box.innerHTML = '<p class="muted">خطا: ' + escapeHtml(r.error) + '</p>';
     } else if (r.hasUpdate) {
-      box.innerHTML = '<p class="ok">نسخه جدید موجود است: v' + escapeHtml(r.latest) + ' (فعلی: v' + escapeHtml(r.current) + ')</p><a class="btn" href="' + escapeHtml(r.htmlUrl) + '" target="_blank" rel="noopener">دانلود</a>';
+      const title = '<p class="ok">نسخه جدید موجود است: v' + escapeHtml(r.latest) + ' (فعلی: v' + escapeHtml(r.current) + ')</p>';
+      if (r.update && r.update.url) {
+        const size = r.update.size ? ' (' + escapeHtml(formatFileSize(r.update.size)) + ')' : '';
+        box.innerHTML = title
+          + '<a class="btn" href="' + escapeHtml(r.update.url) + '" target="_blank" rel="noopener">دانلود بستهٔ آپدیت' + size + '</a> '
+          + '<a class="ghost-btn" href="' + escapeHtml(r.htmlUrl) + '" target="_blank" rel="noopener">صفحهٔ انتشار</a>'
+          + '<p class="muted">بستهٔ آپدیت فقط فایل‌های تغییرکرده را جایگزین می‌کند؛ مدل‌ها، تنظیمات و اسناد شما دست‌نخورده می‌مانند. پس از نصب، برنامه را دوباره باز کنید.</p>';
+      } else {
+        box.innerHTML = title + '<a class="btn" href="' + escapeHtml(r.htmlUrl) + '" target="_blank" rel="noopener">دانلود</a>';
+      }
     } else {
       box.innerHTML = '<p class="ok">شما آخرین نسخه (v' + escapeHtml(r.current) + ') را دارید.</p>';
     }
