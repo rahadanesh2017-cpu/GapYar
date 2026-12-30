@@ -31,28 +31,28 @@ ai/<ai-name>/<task-id>
 
 ## پایان هر تسک
 
-فایل `HANDOFF.md` را با این ساختار به‌روز کن:
+فایل `HANDOFF.md` را با این ساختار به‌روز کن. `HANDOFF.md` یک فایل فنی تحویل است و باید **فقط به زبان انگلیسی** نوشته شود (حتی اگر گفتگو یا پیام کامیت به زبان دیگری باشد):
 
 ```markdown
 # Handoff
 
 ## Last AI
-- AI: <نام دقیق مدل>
-- App: <نام برنامهٔ میزبان، مثل OpenCode>
+- AI: <exact model name>
+- App: <host app name, e.g. OpenCode>
 - Date: <YYYY-MM-DD>
 - Session: <YYYY-MM-DD-HHMM>
 - Task: <task-id>
-- Commit: <short-hash یا "this commit">
+- Commit: <short-hash or "this commit">
 - Branch: <branch-name>
 
 ## Done
-- <خلاصهٔ کارهای انجام‌شده>
+- <summary of completed work>
 
 ## Next Step
-- <قدم بعدی مشخص>
+- <specific next step>
 
 ## Notes
-- <فایل‌های مهم تغییرکرده، ریسک‌ها، تصمیم‌ها>
+- <important changed files, risks, decisions>
 ```
 
 `HANDOFF.md` را همراه تغییرات کد در همان کامیت قرار بده و پیام کامیت را دقیقاً با این trailerها بفرست:
