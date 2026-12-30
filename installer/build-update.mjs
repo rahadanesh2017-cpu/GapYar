@@ -7,6 +7,7 @@
 //   node installer/build-update.mjs --from v1.1.0 [--to HEAD] [--out <dir>]
 //        [--version 1.1.1] [--iscc <path-to-ISCC.exe>] [--keep-stage]
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -109,6 +110,16 @@ function depsAt(sha) {
   }
 }
 
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    const stream = fs.createReadStream(file);
+    stream.on('error', reject);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
 function findIscc(explicit) {
   const candidates = [
     explicit,
@@ -131,7 +142,7 @@ function packageVersionAt(sha) {
   return String(pkg.version);
 }
 
-function main() {
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
     console.log(usage());
@@ -253,7 +264,12 @@ ${deleteLines}`;
     builtFile = path.join(outDir, `GapYar-Update-${version}.exe`);
     if (!fs.existsSync(builtFile)) throw new Error(`Expected output not found: ${builtFile}`);
     const stat = fs.statSync(builtFile);
+    const checksum = await sha256File(builtFile);
+    const checksumFile = `${builtFile}.sha256`;
+    fs.writeFileSync(checksumFile, `${checksum}  ${path.basename(builtFile)}\n`, 'utf8');
     console.log(`Update package: ${builtFile}`);
+    console.log(`Checksum file: ${checksumFile}`);
+    console.log(`SHA-256: ${checksum}`);
     console.log(`Version: ${version} | Size: ${(stat.size / 1024).toFixed(1)} KB (${stat.size} bytes)`);
     console.log(`Range: ${opts.from} (${fromSha.slice(0, 7)}) -> ${opts.to} (${toSha.slice(0, 7)})`);
     console.log(`Packaged files (${included.length}):`);
@@ -272,9 +288,7 @@ ${deleteLines}`;
   }
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(`build-update: ${err.message || err}`);
   process.exit(1);
-}
+});

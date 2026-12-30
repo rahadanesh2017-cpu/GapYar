@@ -17,9 +17,79 @@ if (fs.existsSync(pendingDb)) {
   }
 }
 
-const db = new DatabaseSync(path.join(DATA_ROOT, 'chat.db'));
+const DB_PATH = path.join(DATA_ROOT, 'chat.db');
+const dbExistedBeforeOpen = fs.existsSync(DB_PATH) && fs.statSync(DB_PATH).size > 0;
+const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
+
+function existingTables() {
+  return new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all()
+      .map((row) => row.name),
+  );
+}
+
+function tableColumns(table) {
+  try {
+    return db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name);
+  } catch {
+    return [];
+  }
+}
+
+// Detect an older database that still needs one of the additive migrations
+// below. A brand-new database is created with the current schema, so it does
+// not need a pre-migration copy.
+function migrationNeeded() {
+  const tables = existingTables();
+  if (tables.size === 0) return false;
+  const requiredColumns = {
+    conversations: ['user_id', 'model', 'mmproj', 'agent_id', 'thinking'],
+    messages: ['images', 'reasoning', 'prompt_tokens', 'completion_tokens'],
+    documents: ['user_id', 'project_id', 'progress', 'stage', 'hash', 'source_path'],
+    chunks: ['page'],
+    agents: ['model', 'mmproj'],
+    users: ['disabled'],
+  };
+  for (const [table, columns] of Object.entries(requiredColumns)) {
+    if (!tables.has(table)) continue; // created below with the current schema
+    const present = new Set(tableColumns(table));
+    if (columns.some((column) => !present.has(column))) return true;
+  }
+  return false;
+}
+
+// VACUUM INTO writes a consistent snapshot including committed WAL data without
+// stopping the server. Keep only the five newest snapshots to bound disk use.
+function createPreMigrationBackup() {
+  const dir = path.join(DATA_ROOT, 'pre-migration-backups');
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+  const target = path.join(dir, `pre-migration-${stamp}-${process.pid}.db`);
+  const escapedTarget = target.replace(/'/g, "''");
+  db.exec(`VACUUM INTO '${escapedTarget}'`);
+  const snapshots = fs.readdirSync(dir)
+    .filter((name) => /^pre-migration-.*\.db$/.test(name))
+    .map((name) => ({ name, mtime: fs.statSync(path.join(dir, name)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime);
+  for (const old of snapshots.slice(5)) {
+    try { fs.rmSync(path.join(dir, old.name), { force: true }); } catch {}
+  }
+  return target;
+}
+
+if (dbExistedBeforeOpen && migrationNeeded()) {
+  try {
+    const backupPath = createPreMigrationBackup();
+    console.log('[db] pre-migration backup created:', backupPath);
+  } catch (err) {
+    // Do not block startup if the backup directory is unusable; migrations are
+    // additive and the normal backup/restore feature remains available.
+    console.error('[db] pre-migration backup failed:', err.message);
+  }
+}
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS conversations (

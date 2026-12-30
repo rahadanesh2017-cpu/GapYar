@@ -3,7 +3,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { DATA_ROOT } from './paths.js';
 
-const EXCLUDE_DIRS = new Set(['logs', 'restore-incoming']);
+const EXCLUDE_DIRS = new Set(['logs', 'restore-incoming', 'pre-migration-backups']);
 
 // Create a ZIP of the data folder (excluding logs and pending restores).
 export async function createBackup() {
