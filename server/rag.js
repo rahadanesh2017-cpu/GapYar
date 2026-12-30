@@ -10,17 +10,8 @@ import { PAGE_MARK, normalizePdfText, pdfPageMap, pageLocator } from './docsplit
 
 export { tokenize, buildBM25Index, bm25Score };
 
-const TEXT_EXTS = new Set(['txt', 'md', 'markdown', 'csv', 'log', 'json', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'conf', 'tex', 'rst', 'css']);
-const HTML_EXTS = new Set(['html', 'htm']);
-const CODE_EXTS = new Set(['py', 'c', 'h', 'cpp', 'hpp', 'cc', 'js', 'ts', 'jsx', 'tsx', 'java', 'cs', 'go', 'rs', 'php', 'rb', 'swift', 'kt', 'sh', 'bat', 'ps1', 'sql', 'r', 'm', 'pl', 'lua', 'asm', 's', 'cmake', 'mak', 'makefile', 'gradle', 'vb', 'dart', 'scala', 'ex', 'erl', 'hs']);
-const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'bmp', 'webp', 'tif', 'tiff']);
-
-export function supportedExt(name) {
-  const ext = path.extname(name).slice(1).toLowerCase();
-  if (ext === 'pdf' || ext === 'docx') return ext;
-  if (TEXT_EXTS.has(ext) || HTML_EXTS.has(ext) || CODE_EXTS.has(ext) || IMAGE_EXTS.has(ext)) return ext;
-  return null;
-}
+import { TEXT_EXTS, HTML_EXTS, CODE_EXTS, IMAGE_EXTS, supportedExt } from './filetypes.js';
+export { supportedExt };
 
 function extractHtmlText(html) {
   return html
@@ -328,8 +319,15 @@ export async function search(query, docIds = null, k = null, minScore = null) {
 }
 
 export async function ingestDocument(docId, filePath, name, ext) {
+  const setStage = (progress, stage) => {
+    try {
+      db.prepare('UPDATE documents SET progress = ?, stage = ? WHERE id = ?')
+        .run(Math.max(0, Math.min(100, Math.round(progress))), stage, docId);
+    } catch {}
+  };
   try {
     const cfg = loadConfig();
+    setStage(2, 'استخراج متن');
     let text;
     let pageMap = null;
     if (ext === 'pdf') {
@@ -340,6 +338,7 @@ export async function ingestDocument(docId, filePath, name, ext) {
     } else {
       text = await extractText(filePath, ext);
     }
+    setStage(8, 'بخش‌بندی متن');
     const chunks = chunkText(text, CODE_EXTS.has(ext), name, ext);
     if (!chunks.length) throw new Error('متن قابل استخراجی یافت نشد');
     const pageOf = pageMap ? pageLocator(text, chunks, pageMap) : null;
@@ -351,14 +350,17 @@ export async function ingestDocument(docId, filePath, name, ext) {
         const idx = i + j;
         insert.run(docId, idx, batch[j], Buffer.from(Float32Array.from(vectors[j]).buffer), pageOf ? pageOf(idx) : null);
       }
-      db.prepare('UPDATE documents SET chunks = ? WHERE id = ?').run(i + batch.length, docId);
+      const done = i + batch.length;
+      const progress = 10 + (done / chunks.length) * 90;
+      db.prepare('UPDATE documents SET chunks = ?, progress = ?, stage = ? WHERE id = ?')
+        .run(done, Math.min(99, Math.round(progress)), `ایندکس بخش ${done} از ${chunks.length}`, docId);
     }
-    db.prepare("UPDATE documents SET status = 'ready', error = NULL, chunks = ? WHERE id = ?").run(chunks.length, docId);
+    db.prepare("UPDATE documents SET status = 'ready', error = NULL, chunks = ?, progress = 100, stage = NULL WHERE id = ?").run(chunks.length, docId);
     invalidateVectorCache();
     // The original PDF is kept so the UI can open it at the cited page;
     // every other format is only needed for extraction.
     if (ext !== 'pdf') fs.unlink(filePath).catch(() => {});
   } catch (err) {
-    db.prepare("UPDATE documents SET status = 'error', error = ? WHERE id = ?").run(String(err.message || err).slice(0, 500), docId);
+    db.prepare("UPDATE documents SET status = 'error', error = ?, stage = NULL WHERE id = ?").run(String(err.message || err).slice(0, 500), docId);
   }
 }

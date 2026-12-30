@@ -128,6 +128,9 @@ for (const [table, col] of [['documents', 'project_id'], ['conversations', 'proj
 // Page number of a chunk inside the original PDF, so a citation can open the
 // file at exactly that page. NULL for non-PDF files and for older documents.
 try { db.exec('ALTER TABLE chunks ADD COLUMN page INTEGER'); } catch {}
+// Live ingestion progress (0-100) and the current stage label shown in the UI.
+try { db.exec('ALTER TABLE documents ADD COLUMN progress INTEGER DEFAULT 0'); } catch {}
+try { db.exec('ALTER TABLE documents ADD COLUMN stage TEXT'); } catch {}
 db.exec('CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user_id, updated_at);');
 db.exec('CREATE INDEX IF NOT EXISTS idx_documents_user ON documents(user_id, created_at);');
 db.exec('CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project_id, created_at);');

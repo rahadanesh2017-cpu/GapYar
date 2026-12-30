@@ -167,6 +167,16 @@
         <span class="formats">PDF · Word · HTML · TXT · MD · کد · عکس (OCR)</span>
         <input type="file" id="file-input" hidden multiple>
       </div>
+      <div class="doc-tools">
+        <button id="scan-folder-btn" class="ghost-btn" type="button">افزودن از پوشه (اسکن پوشه)…</button>
+      </div>
+      <div id="doc-batch" class="doc-batch" hidden>
+        <div class="doc-batch-head">
+          <span id="doc-batch-text"></span>
+          <span id="doc-batch-pct"></span>
+        </div>
+        <div class="doc-batch-track"><div id="doc-batch-fill" class="doc-batch-fill"></div></div>
+      </div>
       <p class="doc-scope-hint">تیک هر سند یعنی به <b>این گفتگو</b> اضافه شود. برای ترجمهٔ کامل یک سند، دکمهٔ «ترجمه» کنار آن را بزنید؛ ترجمه با مدل فعال چت انجام می‌شود، پس برای نتیجهٔ بهتر مدل مترجم (Index-Translate) یا Qwen3.8 را فعال کنید.</p>
       <div id="doc-list"></div>
     </div>
@@ -250,6 +260,43 @@
       <div id="stab-storage" class="stab-body" hidden></div>
       <div id="stab-providers" class="stab-body" hidden></div>
       <div id="stab-about" class="stab-body" hidden></div>
+    </div>
+  </div>
+</div>
+
+<div id="folder-modal" class="modal-overlay" hidden>
+  <div class="modal folder-modal">
+    <div class="modal-head">
+      <h3>افزودن اسناد از پوشه</h3>
+      <button id="folder-close" class="icon-btn" title="بستن">
+        <svg viewBox="0 0 24 24"><path fill="currentColor" d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p class="muted small">پوشهٔ اسناد را انتخاب یا مسیر آن را وارد کنید؛ برنامه فایل‌های قابل ایندکس را پیدا می‌کند تا تکی یا گروهی انتخاب کنید. فایل‌ها به کتابخانهٔ اسناد اضافه و به‌صورت صف ایندکس می‌شوند.</p>
+      <div class="folder-pick-row">
+        <input id="folder-path" dir="auto" placeholder="مسیر پوشه، مثلاً C:\Documents">
+        <button id="folder-browse" class="ghost-btn" type="button">انتخاب پوشه…</button>
+        <button id="folder-scan" class="primary-btn" type="button">اسکن پوشه</button>
+      </div>
+      <div id="folder-scan-status" class="folder-scan-status"></div>
+      <div id="folder-results" hidden>
+        <div class="folder-results-toolbar">
+          <input id="folder-filter" type="search" placeholder="جستجو در نام یا مسیر فایل…">
+          <button id="folder-select-all" class="ghost-btn" type="button">انتخاب همه</button>
+          <button id="folder-select-none" class="ghost-btn" type="button">هیچ‌کدام</button>
+          <span id="folder-count" class="folder-count"></span>
+        </div>
+        <div id="folder-file-list" class="folder-file-list"></div>
+      </div>
+      <div id="folder-import-status" class="folder-import-status"></div>
+    </div>
+    <div class="modal-foot">
+      <label id="folder-attach-wrap" class="set-check"><input type="checkbox" id="folder-attach" checked><span id="folder-attach-text">افزودن به گفتگوی فعلی و استفاده در چت</span></label>
+      <span class="folder-foot-actions">
+        <button id="folder-import" class="primary-btn" type="button" disabled>ایندکس کردن انتخاب‌شده‌ها</button>
+        <button id="folder-cancel" class="ghost-btn" type="button">بستن</button>
+      </span>
     </div>
   </div>
 </div>

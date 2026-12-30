@@ -15,6 +15,7 @@ import {
 } from './auth.js';
 import { startLlama, shutdown, status, chatStream, switchChatModel, restartLlama, restartRerank, ensureChatModel, isChatModelLoaded, isThinkingModel, touchChatActivity } from './llama.js';
 import { ingestDocument, search, supportedExt, invalidateVectorCache } from './rag.js';
+import { scanDocuments, safeResolveInside } from './docscan.js';
 import { listModels, resolveModelRef, validChatRef, validMmprojRef, invalidateModelIndex, mmprojForModel } from './models.js';
 import { conversationToDocx } from './export.js';
 import { conversationToPdf } from './pdfexport.js';
@@ -391,16 +392,19 @@ if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Consol
 $global:gapTimer.Stop()
 $owner.Close()`;
 
-const PICK_FOLDER_SCRIPT = PICK_PRELUDE + `$d = New-Object System.Windows.Forms.FolderBrowserDialog
-$d.Description = 'انتخاب پوشهٔ مدل'
+function pickFolderScript(description) {
+  const safe = String(description || 'انتخاب پوشه').replace(/'/g, "''");
+  return PICK_PRELUDE + `$d = New-Object System.Windows.Forms.FolderBrowserDialog
+$d.Description = '${safe}'
 $d.ShowNewFolderButton = $false
 $global:gapTimer.Start()
 if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }
 $global:gapTimer.Stop()
 $owner.Close()`;
+}
 
-function pickNativePath(kind) {
-  const script = kind === 'folder' ? PICK_FOLDER_SCRIPT : PICK_FILE_SCRIPT;
+function pickNativePath(kind, description) {
+  const script = kind === 'folder' ? pickFolderScript(description) : PICK_FILE_SCRIPT;
   return new Promise((resolve, reject) => {
     execFile('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
       encoding: 'utf8', timeout: 240000, windowsHide: true, maxBuffer: 1024 * 1024,
@@ -409,6 +413,39 @@ function pickNativePath(kind) {
       else resolve(String(stdout || '').trim());
     });
   });
+}
+
+// ---- document ingestion queue ----
+// One document at a time so a bulk folder import does not flood the embedding
+// server (and keeps progress reporting meaningful).
+const ingestQueue = [];
+let ingestRunning = false;
+
+async function runIngestQueue() {
+  if (ingestRunning) return;
+  ingestRunning = true;
+  try {
+    while (ingestQueue.length) {
+      const job = ingestQueue.shift();
+      const exists = db.prepare('SELECT 1 AS x FROM documents WHERE id = ?').get(job.docId);
+      if (!exists) continue;
+      try {
+        db.prepare("UPDATE documents SET progress = 1, stage = 'آماده‌سازی' WHERE id = ?").run(job.docId);
+        await waitForEmbed();
+        await ingestDocument(job.docId, job.filePath, job.name, job.ext);
+      } catch (err) {
+        db.prepare("UPDATE documents SET status = 'error', error = ?, stage = NULL WHERE id = ?")
+          .run(String(err.message || err).slice(0, 500), job.docId);
+      }
+    }
+  } finally {
+    ingestRunning = false;
+  }
+}
+
+function enqueueIngest(docId, filePath, name, ext) {
+  ingestQueue.push({ docId, filePath, name, ext });
+  runIngestQueue();
 }
 
 function isUnder(parent, child) {
@@ -1390,11 +1427,11 @@ async function route(req, res) {
     let rows;
     if (projectId) {
       rows = db.prepare(
-        'SELECT d.id, d.name, d.ext, d.size, d.chunks, d.status, d.error, d.created_at, d.project_id ' +
+        'SELECT d.id, d.name, d.ext, d.size, d.chunks, d.status, d.error, d.progress, d.stage, d.created_at, d.project_id ' +
         'FROM documents d WHERE d.user_id = ? AND d.project_id = ? ORDER BY d.created_at DESC'
       ).all(user.id, projectId);
     } else {
-      rows = db.prepare('SELECT id, name, ext, size, chunks, status, error, created_at, project_id FROM documents WHERE user_id = ? ORDER BY created_at DESC').all(user.id);
+      rows = db.prepare('SELECT id, name, ext, size, chunks, status, error, progress, stage, created_at, project_id FROM documents WHERE user_id = ? ORDER BY created_at DESC').all(user.id);
     }
     return json(res, 200, rows.map((d) => {
       const job = translationJobs.get(d.id);
@@ -1438,13 +1475,111 @@ async function route(req, res) {
       }
     }
     json(res, 201, { id, status: 'processing', project_id: projectId });
-    waitForEmbed()
-      .then(() => ingestDocument(id, filePath, name, ext))
-      .catch((err) => {
-        db.prepare("UPDATE documents SET status = 'error', error = ? WHERE id = ?")
-          .run(String(err.message || err).slice(0, 500), id);
-      });
+    enqueueIngest(id, filePath, name, ext);
     return;
+  }
+  if (p === '/api/documents/browse-folder' && req.method === 'POST') {
+    if (browseBusy) return json(res, 429, { error: 'یک پنجرهٔ انتخاب دیگر باز است' });
+    browseBusy = true;
+    try {
+      const selected = await pickNativePath('folder', 'انتخاب پوشهٔ اسناد');
+      return json(res, 200, { path: selected });
+    } catch (err) {
+      return json(res, 500, { error: 'باز کردن پنجرهٔ انتخاب ناموفق بود: ' + String(err.message || err).slice(0, 200) });
+    } finally {
+      browseBusy = false;
+    }
+  }
+  if (p === '/api/documents/scan' && req.method === 'POST') {
+    let b = {};
+    const raw = (await readBody(req, 65536)).toString('utf8');
+    if (raw.trim()) { try { b = JSON.parse(raw); } catch { return json(res, 400, { error: 'درخواست نامعتبر است' }); } }
+    const input = String(b.path || '').trim();
+    if (!input || input.length > 1000 || !path.isAbsolute(input)) {
+      return json(res, 400, { error: 'یک مسیر مطلق پوشه وارد کنید یا از دکمهٔ انتخاب پوشه استفاده کنید' });
+    }
+    const resolved = path.resolve(input);
+    let stat;
+    try { stat = fs.statSync(resolved); } catch { return json(res, 400, { error: 'این مسیر پیدا نشد' }); }
+    if (!stat.isDirectory()) return json(res, 400, { error: 'مسیر انتخاب‌شده یک پوشه نیست' });
+    const maxUploadMb = Math.max(10, Number(loadConfig().maxUploadMb) || 200);
+    const { files, skipped, truncated } = scanDocuments(resolved, {
+      maxFiles: 2000,
+      maxDepth: 10,
+      maxFileBytes: maxUploadMb * 1024 * 1024,
+    });
+    return json(res, 200, { path: resolved, maxUploadMb, files, skipped, truncated });
+  }
+  if (p === '/api/documents/import' && req.method === 'POST') {
+    let b = {};
+    const raw = (await readBody(req, 1024 * 1024)).toString('utf8');
+    if (raw.trim()) { try { b = JSON.parse(raw); } catch { return json(res, 400, { error: 'درخواست نامعتبر است' }); } }
+    const dirInput = String(b.dir || '').trim();
+    if (!dirInput || dirInput.length > 1000 || !path.isAbsolute(dirInput)) {
+      return json(res, 400, { error: 'مسیر پوشه نامعتبر است' });
+    }
+    const root = path.resolve(dirInput);
+    let dirStat, realRoot;
+    try { dirStat = fs.statSync(root); } catch { return json(res, 400, { error: 'پوشه پیدا نشد' }); }
+    if (!dirStat.isDirectory()) return json(res, 400, { error: 'مسیر انتخاب‌شده یک پوشه نیست' });
+    try { realRoot = fs.realpathSync(root); } catch { realRoot = root; }
+    const list = Array.isArray(b.files)
+      ? [...new Set(b.files.filter((x) => typeof x === 'string' && x.length > 0 && x.length <= 1000))]
+      : [];
+    if (!list.length) return json(res, 400, { error: 'هیچ فایلی برای ایندکس انتخاب نشده است' });
+    if (list.length > 2000) return json(res, 400, { error: 'حداکثر ۲۰۰۰ فایل در هر بار قابل ایندکس است' });
+    const maxUploadMb = Math.max(10, Number(loadConfig().maxUploadMb) || 200);
+    const maxBytes = maxUploadMb * 1024 * 1024;
+    let projectId = b.project_id ? String(b.project_id) : null;
+    if (projectId) {
+      const proj = db.prepare('SELECT id FROM projects WHERE id = ? AND user_id = ?').get(projectId, user.id);
+      if (!proj) projectId = null;
+    }
+    let convId = b.conversation_id ? String(b.conversation_id) : null;
+    if (convId && !ownedConv(convId, user.id)) convId = null;
+    const attach = Boolean(b.attach) && Boolean(convId);
+    const imported = [];
+    const failed = [];
+    for (const rel of list) {
+      const target = safeResolveInside(root, rel);
+      if (!target) { failed.push({ rel, error: 'مسیر نامعتبر است' }); continue; }
+      let real, st;
+      try {
+        real = fs.realpathSync(target);
+        st = fs.statSync(real);
+      } catch { failed.push({ rel, error: 'فایل پیدا نشد' }); continue; }
+      if (!isUnder(realRoot, real)) { failed.push({ rel, error: 'مسیر خارج از پوشه است' }); continue; }
+      if (!st.isFile()) { failed.push({ rel, error: 'فایل معتبر نیست' }); continue; }
+      const name = path.basename(target);
+      const ext = supportedExt(name);
+      if (!ext) { failed.push({ rel, error: 'این نوع فایل پشتیبانی نمی‌شود' }); continue; }
+      if (st.size > maxBytes) { failed.push({ rel, error: `حجم فایل بیش از ${maxUploadMb} مگابایت است` }); continue; }
+      if (!st.size) { failed.push({ rel, error: 'فایل خالی است' }); continue; }
+      const id = randomUUID();
+      const filePath = path.join(UPLOADS_DIR, `${id}.${ext}`);
+      try {
+        await fsp.copyFile(real, filePath);
+        db.prepare('INSERT INTO documents (id, name, ext, size, created_at, user_id, project_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(id, name, ext, st.size, Date.now(), user.id, projectId);
+      } catch {
+        await fsp.unlink(filePath).catch(() => {});
+        failed.push({ rel, error: 'کپی فایل ناموفق بود' });
+        continue;
+      }
+      if (projectId) {
+        db.prepare('INSERT OR IGNORE INTO project_documents (project_id, doc_id) VALUES (?, ?)').run(projectId, id);
+      }
+      if (attach) {
+        db.prepare('INSERT OR IGNORE INTO conversation_documents (conv_id, doc_id) VALUES (?, ?)').run(convId, id);
+      }
+      imported.push({ id, name, ext, size: st.size, rel });
+      enqueueIngest(id, filePath, name, ext);
+    }
+    return json(res, 201, {
+      imported,
+      failed,
+      attached: attach ? attachedDocIds(convId) : null,
+    });
   }
   const docRetryMatch = p.match(/^\/api\/documents\/([\w-]+)\/retry$/);
   if (docRetryMatch && req.method === 'POST') {
@@ -1454,15 +1589,10 @@ async function route(req, res) {
     const filePath = path.join(UPLOADS_DIR, `${doc.id}.${doc.ext}`);
     if (!fs.existsSync(filePath)) return json(res, 409, { error: 'فایل اصلی این سند حفظ نشده است؛ آن را دوباره آپلود کنید' });
     db.prepare('DELETE FROM chunks WHERE doc_id = ?').run(doc.id);
-    db.prepare("UPDATE documents SET status = 'processing', error = NULL, chunks = 0 WHERE id = ?").run(doc.id);
+    db.prepare("UPDATE documents SET status = 'processing', error = NULL, chunks = 0, progress = 0, stage = NULL WHERE id = ?").run(doc.id);
     invalidateVectorCache();
     json(res, 202, { ok: true, status: 'processing' });
-    waitForEmbed()
-      .then(() => ingestDocument(doc.id, filePath, doc.name, doc.ext))
-      .catch((err) => {
-        db.prepare("UPDATE documents SET status = 'error', error = ? WHERE id = ?")
-          .run(String(err.message || err).slice(0, 500), doc.id);
-      });
+    enqueueIngest(doc.id, filePath, doc.name, doc.ext);
     return;
   }
   const docTranslateMatch = p.match(/^\/api\/documents\/([\w-]+)\/translate$/);
@@ -1632,7 +1762,7 @@ async function route(req, res) {
     const access = canReadProject(pid, user.id);
     if (!proj) return json(res, 404, { error: 'پروژه یافت نشد' });
     const rows = db.prepare(
-      'SELECT d.id, d.name, d.ext, d.size, d.chunks, d.status, d.error, d.created_at ' +
+      'SELECT d.id, d.name, d.ext, d.size, d.chunks, d.status, d.error, d.progress, d.stage, d.created_at ' +
       'FROM documents d JOIN project_documents pd ON pd.doc_id = d.id ' +
       'WHERE pd.project_id = ? ORDER BY d.created_at DESC'
     ).all(pid);
@@ -2002,7 +2132,7 @@ async function rebindServer(newHost, newPort) {
 }
 
 function startup() {
-  db.prepare("UPDATE documents SET status = 'error', error = 'پردازش ناتمام ماند؛ سند را دوباره آپلود کنید' WHERE status = 'processing'").run();
+  db.prepare("UPDATE documents SET status = 'error', error = 'پردازش ناتمام ماند؛ سند را دوباره آپلود کنید', stage = NULL WHERE status = 'processing'").run();
   cleanSessions();
   runRetention();
   setInterval(runRetention, 86400000).unref();

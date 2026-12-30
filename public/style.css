@@ -590,6 +590,77 @@ body:not(.is-admin) .admin-only { display: none !important; }
 .doc-attach { accent-color: var(--accent); width: 16px; height: 16px; flex: none; cursor: pointer; }
 .doc-item.attached { border-color: var(--accent); background: var(--accent-soft); }
 
+/* ---- folder scan / batch import ---- */
+.doc-tools { margin-top: 10px; }
+.doc-tools .ghost-btn { border-style: solid; }
+.doc-batch {
+  margin-top: 10px; padding: 9px 11px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--panel-2);
+}
+.doc-batch-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 11.5px; color: var(--text-2); margin-bottom: 6px; line-height: 1.7;
+}
+#doc-batch-pct { font-weight: 700; color: var(--accent); flex: none; }
+.doc-batch-track { height: 7px; border-radius: 99px; background: var(--border); overflow: hidden; }
+.doc-batch-fill { height: 100%; width: 0; border-radius: 99px; background: var(--accent); transition: width .35s ease; }
+.doc-batch.done .doc-batch-fill { background: var(--ok); }
+.doc-batch.done #doc-batch-pct { color: var(--ok); }
+.doc-item .doc-item-progress { height: 4px; border-radius: 99px; background: var(--border); overflow: hidden; margin-top: 5px; }
+.doc-item .doc-item-progress > span { display: block; height: 100%; border-radius: 99px; background: var(--accent); transition: width .35s ease; }
+.folder-modal { width: 760px; }
+.folder-pick-row { display: flex; gap: 8px; align-items: center; margin: 12px 0 6px; }
+.folder-pick-row input {
+  flex: 1; min-width: 0; padding: 9px 11px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--panel-2); color: var(--text); font-size: 12.5px; outline: none;
+}
+.folder-pick-row input:focus, .folder-results-toolbar input:focus { border-color: var(--accent); }
+.folder-pick-row .ghost-btn, .folder-pick-row .primary-btn {
+  margin: 0; width: auto; flex: none; padding: 9px 13px; font-size: 12.5px;
+}
+.folder-pick-row .ghost-btn { border-style: solid; }
+.folder-scan-status, .folder-import-status {
+  font-size: 11.5px; color: var(--text-2); min-height: 18px; line-height: 1.8; margin: 4px 0;
+}
+.folder-scan-status.err, .folder-import-status.err { color: var(--danger); }
+.folder-results-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0 8px; }
+.folder-results-toolbar input {
+  flex: 1; min-width: 150px; padding: 8px 10px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--panel-2); color: var(--text); font-size: 12px; outline: none;
+}
+.folder-results-toolbar .ghost-btn { width: auto; padding: 7px 11px; font-size: 11.5px; border-style: solid; }
+.folder-count { font-size: 11.5px; color: var(--text-2); margin-inline-start: auto; }
+.folder-file-list {
+  max-height: 42vh; overflow-y: auto; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--panel-2); padding: 4px;
+}
+.folder-file-row {
+  display: flex; align-items: center; gap: 9px; padding: 7px 9px;
+  border-radius: 8px; cursor: pointer;
+}
+.folder-file-row:hover { background: var(--accent-soft); }
+.folder-file-row input { accent-color: var(--accent); width: 15px; height: 15px; flex: none; cursor: pointer; }
+.folder-file-row .ext {
+  width: 36px; height: 30px; border-radius: 7px; flex: none;
+  background: var(--accent-soft); color: var(--accent);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 9px; font-weight: 700; text-transform: uppercase;
+}
+.folder-file-row .f-info { flex: 1; min-width: 0; }
+.folder-file-row .f-name { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.folder-file-row .f-rel { font-size: 10.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: ltr; text-align: right; }
+.folder-file-row .f-size { font-size: 10.5px; color: var(--text-2); flex: none; }
+.folder-file-empty { padding: 18px; text-align: center; font-size: 12px; color: var(--text-2); }
+.folder-modal .modal-foot {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 12px 18px; border-top: 1px solid var(--border);
+}
+.folder-modal .modal-foot .set-check { margin-inline-end: auto; font-size: 12.5px; }
+.folder-modal .modal-foot .primary-btn,
+.folder-modal .modal-foot .ghost-btn { margin: 0; width: auto; padding: 9px 14px; font-size: 12.5px; }
+.folder-modal .ghost-btn { border-style: solid; }
+.folder-foot-actions { display: flex; gap: 8px; align-items: center; }
+
 /* ---- tables ---- */
 .table-wrap { overflow-x: auto; margin-bottom: 10px; }
 .msg.assistant .body table { border-collapse: collapse; width: 100%; font-size: 13px; }
