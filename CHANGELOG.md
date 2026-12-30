@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.2 (2026-12-30)
+
+### Added
+- Automatic pre-migration SQLite backup before additive schema changes. Snapshots are stored in `data/pre-migration-backups`, retain the five newest copies, and are excluded from full ZIP backups.
+- SHA-256 sidecar generation for incremental update packages (`GapYar-Update-<version>.exe.sha256`).
+
+### Changed
+- The incremental `1.1.2` package is cumulative from `v1.1.0`, so both `1.1.0` and `1.1.1` installs can update directly.
+- Release notes include checksum verification instructions.
+
+### Tests
+- Added migration-backup coverage; full suite: 72 tests passing.
+
 ## 1.1.1 (2026-12-30)
 
 ### Added

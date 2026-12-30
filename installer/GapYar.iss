@@ -8,7 +8,7 @@
 #endif
 
 #define MyAppName "GapYar"
-#define MyAppVersion "1.1.1"
+#define MyAppVersion "1.1.2"
 #define MyAppPublisher "Morteza Nemati"
 #define MyAppExeName "GapYar.exe"
 
