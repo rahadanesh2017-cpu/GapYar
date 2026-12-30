@@ -35,10 +35,10 @@ test('supportedExt recognises documents, text, code and images', () => {
   assert.equal(supportedExt(null), null);
 });
 
-test('scanDocuments finds supported files recursively and skips the rest', () => {
+test('scanDocuments finds supported files recursively and skips the rest', async () => {
   const root = makeTree();
   try {
-    const out = scanDocuments(root);
+    const out = await scanDocuments(root);
     const rels = out.files.map((f) => f.rel).sort();
     assert.deepEqual(rels, ['docs/image.png', 'docs/nested/notes.txt', 'docs/report.pdf', 'readme.md']);
     const pdf = out.files.find((f) => f.rel === 'docs/report.pdf');
@@ -50,33 +50,60 @@ test('scanDocuments finds supported files recursively and skips the rest', () =>
     assert.equal(out.skipped.unsupported, 2);
     assert.equal(out.skipped.tooBig, 0);
     assert.equal(out.truncated, false);
+    assert.equal(out.matched, 4);
+    assert.equal(out.cancelled, false);
+    assert.ok(out.dirs >= 3);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('scanDocuments filters by size, caps the list and honours depth', () => {
+test('scanDocuments filters by size, caps the list and still counts matches', async () => {
   const root = makeTree();
   try {
-    const big = scanDocuments(root, { maxFileBytes: 3 });
+    const big = await scanDocuments(root, { maxFileBytes: 3 });
     assert.deepEqual(big.files.map((f) => f.rel), ['docs/image.png']);
     assert.equal(big.skipped.tooBig, 3);
 
-    const capped = scanDocuments(root, { maxFiles: 2 });
+    const capped = await scanDocuments(root, { maxFiles: 2 });
     assert.equal(capped.files.length, 2);
+    assert.equal(capped.matched, 4);
     assert.equal(capped.truncated, true);
 
-    const shallow = scanDocuments(root, { maxDepth: 0 });
+    const shallow = await scanDocuments(root, { maxDepth: 0 });
     assert.deepEqual(shallow.files.map((f) => f.rel), ['readme.md']);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('scanDocuments returns empty on a missing directory', () => {
-  const out = scanDocuments(path.join(os.tmpdir(), 'gapyar-does-not-exist-' + Date.now()));
+test('scanDocuments reports progress and can be cancelled between folders', async () => {
+  const root = makeTree();
+  try {
+    const progress = [];
+    const full = await scanDocuments(root, { onProgress: (p) => progress.push({ ...p }) });
+    assert.ok(progress.length >= 3);
+    assert.deepEqual(progress[progress.length - 1], { dirs: full.dirs, matched: 4, kept: 4 });
+    for (let i = 1; i < progress.length; i++) assert.ok(progress[i].dirs >= progress[i - 1].dirs);
+
+    let dirsSeen = 0;
+    const cancelled = await scanDocuments(root, {
+      onProgress: () => { dirsSeen++; },
+      shouldStop: () => dirsSeen >= 1,
+    });
+    assert.equal(cancelled.cancelled, true);
+    assert.ok(cancelled.dirs < full.dirs);
+    assert.ok(cancelled.files.length < full.files.length);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scanDocuments returns empty on a missing directory', async () => {
+  const out = await scanDocuments(path.join(os.tmpdir(), 'gapyar-does-not-exist-' + Date.now()));
   assert.deepEqual(out.files, []);
   assert.equal(out.skipped.unreadable, 1);
+  assert.equal(out.matched, 0);
 });
 
 test('safeResolveInside keeps files inside the folder and rejects escapes', () => {

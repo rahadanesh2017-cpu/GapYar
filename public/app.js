@@ -14,7 +14,12 @@ const state = {
   activeProjectId: null,
   attachedDocs: new Set(),
   docBatch: null,
-  folderScan: { path: '', files: [], selected: new Set(), filter: '' },
+  queueCount: 0,
+  folderScan: {
+    path: '', files: [], selected: new Set(), filter: '',
+    ext: '', size: '', date: '', sort: 'rel',
+    results: {}, flags: {}, jobId: null, scanning: false,
+  },
   status: { chatReady: false, chatUnloaded: false, embedReady: false, vision: false },
   docsPoll: null,
   pendingImages: [],
@@ -336,6 +341,7 @@ function enterApp(user) {
     else { renderMessages(); renderConvModelBar(); }
   });
   loadDocs();
+  api('/api/settings').then((s) => { state.settings = s; updateScanFolderVisibility(); }).catch(() => {});
   pollStatus();
   loadProjects().then(renderProjects);
   applyTheme(localStorage.getItem('gapyar-theme') ||
@@ -909,16 +915,32 @@ function setStreaming(on) {
 
 async function loadDocs(projectId) {
   const url = projectId ? '/api/documents?project_id=' + projectId : '/api/documents';
-  state.docs = await api(url);
-  const busy = state.docs.some((d) => d.status === 'processing'
-    || (d.translation && d.translation.status === 'running'));
+  const [docs, queue] = await Promise.all([
+    api(url),
+    api('/api/documents/queue-status').catch(() => null),
+  ]);
+  state.docs = docs;
+  state.queueCount = queue && typeof queue.processing === 'number'
+    ? queue.processing
+    : state.docs.filter((d) => d.status === 'processing').length;
+  const busy = state.queueCount > 0
+    || state.docs.some((d) => d.status === 'processing'
+      || (d.translation && d.translation.status === 'running'));
   if (busy && !state.docsPoll) {
-    state.docsPoll = setInterval(() => loadDocs(state.activeProjectId), 1500);
+    state.docsPoll = setInterval(() => loadDocs(state.activeProjectId).catch(() => {}), 1500);
   } else if (!busy && state.docsPoll) {
     clearInterval(state.docsPoll);
     state.docsPoll = null;
   }
   renderDocs();
+}
+
+function updateDocQueueBadge() {
+  const badge = $('#tab-docs-badge');
+  if (!badge) return;
+  const n = Math.max(0, Number(state.queueCount) || 0);
+  badge.textContent = n > 99 ? '99+' : String(n);
+  badge.hidden = n === 0;
 }
 
 function trackDocBatch(ids) {
@@ -953,19 +975,25 @@ function renderDocBatch() {
   const processing = items.filter((d) => d.status === 'processing');
   const done = items.filter((d) => d.status !== 'processing');
   const errors = done.filter((d) => d.status === 'error').length;
+  const cancelled = done.filter((d) => d.status === 'cancelled').length;
   const avg = Math.round(items.reduce((sum, d) => sum + (d.status === 'processing' ? (Number(d.progress) || 0) : 100), 0) / items.length);
   box.hidden = false;
   box.classList.toggle('done', processing.length === 0);
   fillEl.style.width = avg + '%';
   pctEl.textContent = avg + '٪';
   if (!processing.length) {
-    const ready = done.length - errors;
-    textEl.textContent = errors
-      ? `ایندکس ${items.length} سند پایان یافت: ${ready} آماده، ${errors} خطا`
+    const ready = done.length - errors - cancelled;
+    const parts = [ready + ' آماده'];
+    if (errors) parts.push(errors + ' خطا');
+    if (cancelled) parts.push(cancelled + ' لغوشده');
+    const summary = (errors || cancelled)
+      ? `ایندکس ${items.length} سند پایان یافت: ${parts.join('، ')}`
       : `ایندکس ${items.length} سند کامل شد`;
+    textEl.textContent = summary;
     if (state.docBatch && !state.docBatch.done) {
       state.docBatch.done = true;
       state.docBatch.doneAt = Date.now();
+      toast(summary);
     }
     if (state.docBatch && !state.docBatch.hideTimer) {
       state.docBatch.hideTimer = setTimeout(() => { state.docBatch = null; renderDocs(); }, 10000);
@@ -1004,7 +1032,34 @@ async function startTranslation(doc) {
 async function retryDocument(doc) {
   try {
     await api('/api/documents/' + doc.id + '/retry', { method: 'POST' });
-    await loadDocs();
+    trackDocBatch([doc.id]);
+    await loadDocs(state.activeProjectId);
+  } catch (err) {
+    alert('خطا: ' + err.message);
+  }
+}
+
+async function retryFailedDocuments() {
+  const btn = $('#retry-failed-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/documents/retry-failed', { method: 'POST' });
+    if (r.ids && r.ids.length) trackDocBatch(r.ids);
+    if (r.started) toast(r.started + ' سند دوباره در صف ایندکس قرار گرفت' + (r.skipped ? ' (' + r.skipped + ' فایل اصلی ندارد)' : ''));
+    else toast(r.skipped ? 'فایل اصلی سندهای خطادار حفظ نشده است؛ دوباره آپلود کنید' : 'سند خطاداری برای تلاش دوباره نیست');
+    await loadDocs(state.activeProjectId);
+  } catch (err) {
+    toast('خطا: ' + err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function cancelDocument(doc) {
+  try {
+    const r = await api('/api/documents/' + doc.id + '/cancel', { method: 'POST' });
+    if (r && r.state === 'cancelling') toast('در حال لغو «' + doc.name + '»…');
+    await loadDocs(state.activeProjectId);
   } catch (err) {
     alert('خطا: ' + err.message);
   }
@@ -1021,10 +1076,11 @@ function renderDocs() {
     let meta;
     if (d.status === 'processing') {
       const pct = Math.max(0, Math.min(100, Number(d.progress) || 0));
-      const stage = d.stage ? escapeHtml(d.stage) : (pct > 0 ? 'در حال پردازش…' : 'در صف پردازش…');
+      const stage = d.stage ? escapeHtml(d.stage) : (pct > 0 ? 'در حال پردازش…' : 'در صف ایندکس…');
       meta = '<span class="spinner"></span> ' + stage + ' ' + pct + '٪ (' + d.chunks + ' بخش)';
     }
     else if (d.status === 'error') meta = '<span class="err">خطا: ' + escapeHtml(d.error || 'نامشخص') + '</span>';
+    else if (d.status === 'cancelled') meta = '<span class="muted">ایندکس لغو شد</span>';
     else {
       meta = size + ' · ' + d.chunks + ' بخش';
       if (d.translation) {
@@ -1044,6 +1100,14 @@ function renderDocs() {
       '<div class="doc-actions"></div>' +
       '<button class="del" title="حذف سند">' + ICON_TRASH + '</button>';
     el.querySelector('.name').textContent = d.name;
+    if (d.source_path) {
+      const src = document.createElement('div');
+      src.className = 'doc-source';
+      src.dir = 'ltr';
+      src.title = 'مسیر نسبی مبدأ: ' + d.source_path;
+      src.textContent = d.source_path;
+      el.querySelector('.info').appendChild(src);
+    }
     if (d.status === 'processing') {
       const bar = document.createElement('div');
       bar.className = 'doc-item-progress';
@@ -1054,7 +1118,9 @@ function renderDocs() {
     }
     el.querySelector('.doc-attach').addEventListener('change', (e) => toggleDocAttachment(d.id, e.target.checked));
     const actions = el.querySelector('.doc-actions');
-    if (d.status === 'error') {
+    if (d.status === 'processing') {
+      actions.appendChild(miniButton('لغو', () => cancelDocument(d)));
+    } else if (d.status === 'error' || d.status === 'cancelled') {
       actions.appendChild(miniButton('تلاش دوباره', () => retryDocument(d)));
     } else if (d.status === 'ready') {
       if (d.translation && d.translation.status === 'running') {
@@ -1073,6 +1139,13 @@ function renderDocs() {
     });
     list.appendChild(el);
   }
+  const failedCount = state.docs.filter((d) => d.status === 'error' || d.status === 'cancelled').length;
+  const retryBtn = $('#retry-failed-btn');
+  if (retryBtn) {
+    retryBtn.hidden = failedCount === 0;
+    retryBtn.textContent = 'تلاش دوباره برای همهٔ خطادارها' + (failedCount ? ' (' + failedCount + ')' : '');
+  }
+  updateDocQueueBadge();
   renderDocBatch();
 }
 
@@ -1089,22 +1162,31 @@ async function toggleDocAttachment(docId, attached) {
 }
 
 async function uploadFiles(files) {
+  const list = [...files];
+  if (!list.length) return;
   const projParam = state.activeProjectId ? '&project_id=' + encodeURIComponent(state.activeProjectId) : '';
   const maxMb = Number(state.settings?.maxUploadMb) || 200;
   const uploadedIds = [];
-  for (const file of files) {
+  const errors = [];
+  for (const file of list) {
     if (file.size > maxMb * 1024 * 1024) {
-      alert('خطا در آپلود «' + file.name + '»: حجم فایل بیش از حد مجاز است (حداکثر ' + maxMb + ' مگابایت).');
+      errors.push('«' + file.name + '»: حجم بیش از ' + maxMb + ' مگابایت');
       continue;
     }
+    const rel = file._rel || file.webkitRelativePath || '';
+    const srcParam = rel ? '&source_path=' + encodeURIComponent(rel) : '';
     try {
-      const r = await api('/api/documents?name=' + encodeURIComponent(file.name) + projParam, { method: 'POST', body: file });
+      const r = await api('/api/documents?name=' + encodeURIComponent(file.name) + projParam + srcParam, { method: 'POST', body: file });
       if (r && r.id) uploadedIds.push(r.id);
     } catch (err) {
-      alert('خطا در آپلود «' + file.name + '»: ' + err.message);
+      errors.push('«' + file.name + '»: ' + err.message);
     }
   }
   if (uploadedIds.length) trackDocBatch(uploadedIds);
+  if (errors.length) {
+    if (list.length === 1) alert('خطا در آپلود — ' + errors[0]);
+    else toast(errors.length + ' فایل آپلود نشد: ' + errors[0] + (errors.length > 1 ? ' و ' + (errors.length - 1) + ' مورد دیگر' : ''));
+  }
   await loadDocs(state.activeProjectId);
 }
 
@@ -1153,55 +1235,171 @@ async function uploadToChat(files) {
 
 /* ---------- folder scan / bulk import ---------- */
 
+const FOLDER_BASELINE_KEY = 'gapyar.folderScanBaselines';
+const ONE_GB = 1024 * 1024 * 1024;
+const DROP_SUPPORTED_EXTS = new Set([
+  'pdf', 'docx', 'txt', 'md', 'markdown', 'csv', 'log', 'json', 'xml', 'yaml', 'yml',
+  'ini', 'cfg', 'conf', 'tex', 'rst', 'css', 'html', 'htm', 'py', 'c', 'h', 'cpp',
+  'hpp', 'cc', 'js', 'ts', 'jsx', 'tsx', 'java', 'cs', 'go', 'rs', 'php', 'rb',
+  'swift', 'kt', 'sh', 'bat', 'ps1', 'sql', 'r', 'm', 'pl', 'lua', 'asm', 's',
+  'cmake', 'mak', 'makefile', 'gradle', 'vb', 'dart', 'scala', 'ex', 'erl', 'hs',
+  'png', 'jpg', 'jpeg', 'bmp', 'webp', 'tif', 'tiff',
+]);
+
 function formatFileSize(bytes) {
   const n = Number(bytes) || 0;
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
   if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
   if (n >= 1024) return Math.round(n / 1024) + ' KB';
   return n + ' B';
+}
+
+function loadFolderBaselines() {
+  try {
+    const o = JSON.parse(localStorage.getItem(FOLDER_BASELINE_KEY) || '{}');
+    return o && typeof o === 'object' ? o : {};
+  } catch { return {}; }
+}
+
+function saveFolderBaselines(all) {
+  const keys = Object.keys(all);
+  if (keys.length > 20) {
+    keys.sort((a, b) => (all[b].savedAt || 0) - (all[a].savedAt || 0));
+    for (const k of keys.slice(20)) delete all[k];
+  }
+  try { localStorage.setItem(FOLDER_BASELINE_KEY, JSON.stringify(all)); } catch {}
+}
+
+// Compare a fresh scan with the previous scan of the same folder so the UI can
+// highlight new and modified files, then remember this scan as the new baseline.
+function flagAgainstBaseline(pathValue, files) {
+  const all = loadFolderBaselines();
+  const userPrefix = state.user ? state.user.username + ':' : '';
+  const key = userPrefix + String(pathValue || '').toLowerCase();
+  const prev = all[key]?.files || null;
+  const flags = {};
+  if (prev) {
+    for (const f of files) {
+      const old = prev[f.rel];
+      if (!old) flags[f.rel] = 'new';
+      else if (old.size !== f.size || Math.abs((Number(old.mtime) || 0) - (Number(f.mtime) || 0)) > 1500) flags[f.rel] = 'changed';
+    }
+  }
+  const map = {};
+  for (const f of files) map[f.rel] = { size: f.size, mtime: f.mtime };
+  all[key] = { path: pathValue, savedAt: Date.now(), files: map };
+  saveFolderBaselines(all);
+  return { flags, hadBaseline: Boolean(prev) };
 }
 
 function openFolderModal() {
   $('#folder-modal').hidden = false;
   $('#folder-path').value = state.folderScan.path || '';
   const statusEl = $('#folder-scan-status');
-  statusEl.textContent = '';
+  if (!state.folderScan.scanning) statusEl.textContent = '';
   statusEl.classList.remove('err');
   $('#folder-import-status').textContent = '';
   $('#folder-import-status').classList.remove('err');
   $('#folder-attach-wrap').hidden = !state.activeId;
+  const scanning = Boolean(state.folderScan.scanning);
+  $('#folder-scan-cancel').hidden = !scanning;
+  $('#folder-scan-progress').hidden = !scanning;
+  $('#folder-scan').disabled = scanning;
   renderFolderResults();
   setTimeout(() => { const inp = $('#folder-path'); if (inp && !inp.value) inp.focus(); }, 50);
 }
 
 function closeFolderModal() {
   $('#folder-modal').hidden = true;
+  if (state.folderScan.scanning) cancelFolderScan();
 }
 
 function filteredFolderFiles() {
-  const q = state.folderScan.filter;
-  if (!q) return state.folderScan.files;
-  return state.folderScan.files.filter((f) => f.name.toLowerCase().includes(q) || f.rel.toLowerCase().includes(q));
+  const s = state.folderScan;
+  const q = s.filter;
+  const now = Date.now();
+  const dateDays = Number(s.date) || 0;
+  let out = s.files.filter((f) => {
+    if (q && !f.name.toLowerCase().includes(q) && !f.rel.toLowerCase().includes(q)) return false;
+    if (s.ext && f.ext !== s.ext) return false;
+    if (s.size === 'lt1' && !(f.size < 1048576)) return false;
+    if (s.size === '1to10' && !(f.size >= 1048576 && f.size <= 10 * 1048576)) return false;
+    if (s.size === 'gt10' && !(f.size > 10 * 1048576)) return false;
+    if (dateDays && !(now - (Number(f.mtime) || 0) <= dateDays * 86400000)) return false;
+    return true;
+  });
+  out = [...out];
+  const sort = s.sort || 'rel';
+  if (sort === 'name') out.sort((a, b) => a.name.localeCompare(b.name, 'fa'));
+  else if (sort === 'size-desc') out.sort((a, b) => b.size - a.size);
+  else if (sort === 'size-asc') out.sort((a, b) => a.size - b.size);
+  else if (sort === 'mtime-desc') out.sort((a, b) => b.mtime - a.mtime);
+  else if (sort === 'mtime-asc') out.sort((a, b) => a.mtime - b.mtime);
+  else out.sort((a, b) => a.rel.localeCompare(b.rel, 'fa'));
+  return out;
+}
+
+function selectedFolderStats() {
+  const sel = state.folderScan.selected;
+  let bytes = 0;
+  let count = 0;
+  for (const f of state.folderScan.files) {
+    if (sel.has(f.rel)) { bytes += Math.max(0, Number(f.size) || 0); count++; }
+  }
+  return { count, bytes };
 }
 
 function updateFolderSelection(shownCount) {
   const total = state.folderScan.files.length;
   const selected = state.folderScan.selected.size;
   const shown = shownCount == null ? filteredFolderFiles().length : shownCount;
+  const stats = selectedFolderStats();
   const countEl = $('#folder-count');
   if (countEl) {
     const shownPart = shown !== total ? ' · ' + shown + ' نمایش' : '';
     countEl.textContent = selected ? selected + ' از ' + total + ' انتخاب شد' + shownPart : total + ' فایل' + shownPart;
   }
+  const infoEl = $('#folder-selection-info');
+  if (infoEl) {
+    if (selected) {
+      infoEl.textContent = 'حجم انتخاب‌شده: ' + formatFileSize(stats.bytes);
+      infoEl.classList.toggle('warn', stats.bytes > ONE_GB);
+    } else {
+      infoEl.textContent = '';
+      infoEl.classList.remove('warn');
+    }
+  }
   const btn = $('#folder-import');
   if (btn) {
-    btn.disabled = selected === 0;
-    btn.textContent = selected ? 'ایندکس کردن ' + selected + ' فایل انتخاب‌شده' : 'ایندکس کردن انتخاب‌شده‌ها';
+    btn.disabled = selected === 0 || state.folderScan.scanning;
+    btn.textContent = selected
+      ? 'ایندکس کردن ' + selected + ' فایل (' + formatFileSize(stats.bytes) + ')'
+      : 'ایندکس کردن انتخاب‌شده‌ها';
   }
+}
+
+function populateFolderExtFilter() {
+  const sel = $('#folder-ext-filter');
+  if (!sel) return;
+  const exts = [...new Set(state.folderScan.files.map((f) => f.ext))].sort();
+  const sig = exts.join(',');
+  if (sel.dataset.sig === sig) return;
+  sel.dataset.sig = sig;
+  sel.innerHTML = '<option value="">همهٔ پسوندها</option>';
+  for (const ext of exts) {
+    const opt = document.createElement('option');
+    opt.value = ext;
+    opt.textContent = ext.toUpperCase();
+    sel.appendChild(opt);
+  }
+  sel.value = exts.includes(state.folderScan.ext) ? state.folderScan.ext : '';
+  state.folderScan.ext = sel.value;
 }
 
 function renderFolderResults() {
   const listEl = $('#folder-file-list');
   if (!listEl) return;
+  populateFolderExtFilter();
   const files = filteredFolderFiles();
   const total = state.folderScan.files.length;
   $('#folder-results').hidden = total === 0;
@@ -1209,15 +1407,18 @@ function renderFolderResults() {
   if (!files.length && total) {
     const empty = document.createElement('div');
     empty.className = 'folder-file-empty';
-    empty.textContent = 'فایلی با این جستجو پیدا نشد.';
+    empty.textContent = 'فایلی با این فیلترها پیدا نشد.';
     listEl.appendChild(empty);
   }
   for (const f of files) {
+    const result = state.folderScan.results[f.rel] || null;
+    const flag = state.folderScan.flags[f.rel] || null;
     const row = document.createElement('label');
-    row.className = 'folder-file-row';
+    row.className = 'folder-file-row' + (result?.ok ? ' done' : '') + (result && !result.ok ? ' has-error' : '');
     const cb = document.createElement('input');
     cb.type = 'checkbox';
-    cb.checked = state.folderScan.selected.has(f.rel);
+    cb.checked = state.folderScan.selected.has(f.rel) || Boolean(result?.ok);
+    cb.disabled = Boolean(result?.ok);
     cb.addEventListener('change', () => {
       if (cb.checked) state.folderScan.selected.add(f.rel);
       else state.folderScan.selected.delete(f.rel);
@@ -1234,23 +1435,94 @@ function renderFolderResults() {
     const rel = document.createElement('div');
     rel.className = 'f-rel';
     rel.textContent = f.rel;
+    const badges = document.createElement('div');
+    badges.className = 'f-badges';
+    if (flag === 'new') {
+      const b = document.createElement('span');
+      b.className = 'f-badge new';
+      b.textContent = 'جدید';
+      badges.appendChild(b);
+    } else if (flag === 'changed') {
+      const b = document.createElement('span');
+      b.className = 'f-badge changed';
+      b.textContent = 'تغییریافته';
+      badges.appendChild(b);
+    }
+    if (f.existing && !result?.ok) {
+      const b = document.createElement('span');
+      b.className = 'f-badge existing';
+      b.title = 'سندی با همین نام و حجم از قبل در کتابخانهٔ شما هست';
+      b.textContent = 'قبلاً اضافه شده';
+      badges.appendChild(b);
+    }
+    if (result?.ok) {
+      const b = document.createElement('span');
+      b.className = 'f-badge ok';
+      b.textContent = result.replaced ? 'جایگزین شد' : 'افزوده شد';
+      badges.appendChild(b);
+    }
     info.append(nm, rel);
+    if (badges.childNodes.length) info.appendChild(badges);
+    if (result && !result.ok) {
+      const err = document.createElement('div');
+      err.className = 'f-error';
+      err.textContent = 'خطا: ' + (result.error || 'نامشخص');
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'mini f-retry';
+      retry.textContent = 'تلاش دوباره';
+      retry.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        retryFolderFile(f.rel);
+      });
+      err.appendChild(retry);
+      info.appendChild(err);
+    }
     const size = document.createElement('div');
     size.className = 'f-size';
     size.textContent = formatFileSize(f.size);
     row.append(cb, ext, info, size);
     listEl.appendChild(row);
   }
+  const chk = $('#folder-replace');
+  if (chk) {
+    const dupFailed = Object.values(state.folderScan.results).some((r) => r && !r.ok && r.duplicate);
+    chk.closest('.folder-replace-wrap')?.classList.toggle('highlight', dupFailed && !chk.checked);
+  }
   updateFolderSelection(files.length);
 }
 
 function folderSelectAll() {
-  for (const f of filteredFolderFiles()) state.folderScan.selected.add(f.rel);
+  for (const f of filteredFolderFiles()) {
+    if (!state.folderScan.results[f.rel]?.ok) state.folderScan.selected.add(f.rel);
+  }
   renderFolderResults();
 }
 
 function folderSelectNone() {
   state.folderScan.selected.clear();
+  renderFolderResults();
+}
+
+function folderSelectChanged() {
+  const flags = state.folderScan.flags || {};
+  let count = 0;
+  for (const f of state.folderScan.files) {
+    if ((flags[f.rel] === 'new' || flags[f.rel] === 'changed') && !state.folderScan.results[f.rel]?.ok) {
+      state.folderScan.selected.add(f.rel);
+      count++;
+    }
+  }
+  const statusEl = $('#folder-import-status');
+  statusEl.classList.remove('err');
+  if (!count) {
+    statusEl.textContent = state.folderScan.hadBaseline
+      ? 'فایل جدید یا تغییریافته‌ای نسبت به اسکن قبلی این پوشه پیدا نشد.'
+      : 'این اولین اسکن این پوشه است؛ برای مقایسه، بعداً دوباره اسکن کنید.';
+  } else {
+    statusEl.textContent = count + ' فایل جدید یا تغییریافته انتخاب شد.';
+  }
   renderFolderResults();
 }
 
@@ -1275,92 +1547,204 @@ async function browseDocumentFolder() {
   }
 }
 
+async function cancelFolderScan() {
+  if (!state.folderScan.scanning || !state.folderScan.jobId) return;
+  const cancelBtn = $('#folder-scan-cancel');
+  if (cancelBtn) cancelBtn.disabled = true;
+  const statusEl = $('#folder-scan-status');
+  if (statusEl) statusEl.textContent = 'در حال لغو اسکن…';
+  try { await api('/api/documents/scan/' + state.folderScan.jobId + '/cancel', { method: 'POST' }); } catch {}
+}
+
+function applyScanResult(r) {
+  const statusEl = $('#folder-scan-status');
+  const input = $('#folder-path');
+  state.folderScan.path = r.path;
+  input.value = r.path;
+  state.folderScan.files = Array.isArray(r.files) ? r.files : [];
+  state.folderScan.selected = new Set();
+  state.folderScan.results = {};
+  state.folderScan.filter = '';
+  state.folderScan.ext = '';
+  state.folderScan.size = '';
+  state.folderScan.date = '';
+  state.folderScan.sort = 'rel';
+  const baseline = flagAgainstBaseline(r.path, state.folderScan.files);
+  state.folderScan.flags = baseline.flags;
+  state.folderScan.hadBaseline = baseline.hadBaseline;
+  $('#folder-filter').value = '';
+  $('#folder-ext-filter').dataset.sig = '';
+  $('#folder-size-filter').value = '';
+  $('#folder-date-filter').value = '';
+  $('#folder-sort').value = 'rel';
+  const replaceEl = $('#folder-replace');
+  if (replaceEl) {
+    replaceEl.checked = false;
+    replaceEl.closest('.folder-replace-wrap')?.classList.remove('highlight');
+  }
+  const skipped = r.skipped || {};
+  const extra = [];
+  if (skipped.unsupported) extra.push(skipped.unsupported + ' فایل نامعتبر');
+  if (skipped.tooBig) extra.push(skipped.tooBig + ' فایل بزرگ‌تر از ' + r.maxUploadMb + ' مگابایت');
+  if (skipped.unreadable) extra.push(skipped.unreadable + ' مورد غیرقابل خواندن');
+  const shown = state.folderScan.files.length;
+  let msg;
+  if (!shown) {
+    msg = 'در این پوشه فایل قابل ایندکسی (PDF، Word، متن، کد یا عکس) پیدا نشد.';
+  } else if (r.matched > shown) {
+    msg = shown + ' از ' + r.matched + ' فایل قابل ایندکس نمایش داده شد (فهرست به ' + shown + ' فایل محدود شد).';
+  } else {
+    msg = shown + ' فایل قابل ایندکس در این پوشه پیدا شد.';
+  }
+  if (extra.length) msg += ' نادیده گرفته‌شد: ' + extra.join('، ') + '.';
+  statusEl.textContent = msg;
+  if (!shown) statusEl.classList.add('err');
+  state.folderScan.scanning = false;
+  const cancelBtn = $('#folder-scan-cancel');
+  if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.disabled = false; }
+  const progEl = $('#folder-scan-progress');
+  if (progEl) progEl.hidden = true;
+  const scanBtn = $('#folder-scan');
+  if (scanBtn) { scanBtn.disabled = false; scanBtn.textContent = 'اسکن پوشه'; }
+}
+
 async function scanFolder() {
   const input = $('#folder-path');
   const statusEl = $('#folder-scan-status');
   const btn = $('#folder-scan');
+  const cancelBtn = $('#folder-scan-cancel');
+  const progEl = $('#folder-scan-progress');
   const pathValue = input.value.trim();
   statusEl.classList.remove('err');
+  if (state.folderScan.scanning) return;
   if (!pathValue) {
     statusEl.textContent = 'مسیر پوشه را وارد کنید یا «انتخاب پوشه…» را بزنید.';
     statusEl.classList.add('err');
     return;
   }
   const oldLabel = btn.textContent;
+  state.folderScan.scanning = true;
+  state.folderScan.jobId = null;
   btn.disabled = true;
   btn.textContent = 'در حال اسکن…';
+  if (cancelBtn) { cancelBtn.hidden = false; cancelBtn.disabled = false; }
+  if (progEl) progEl.hidden = false;
   statusEl.textContent = 'در حال اسکن پوشه…';
+  let finished = false;
   try {
-    const r = await api('/api/documents/scan', {
+    const start = await api('/api/documents/scan', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: pathValue }),
     });
-    state.folderScan.path = r.path;
-    input.value = r.path;
-    state.folderScan.files = Array.isArray(r.files) ? r.files : [];
-    state.folderScan.selected = new Set();
-    state.folderScan.filter = '';
-    $('#folder-filter').value = '';
-    const skipped = r.skipped || {};
-    const extra = [];
-    if (skipped.unsupported) extra.push(skipped.unsupported + ' فایل نامعتبر');
-    if (skipped.tooBig) extra.push(skipped.tooBig + ' فایل بزرگ‌تر از ' + r.maxUploadMb + ' مگابایت');
-    if (skipped.unreadable) extra.push(skipped.unreadable + ' مورد غیرقابل خواندن');
-    let msg = state.folderScan.files.length
-      ? state.folderScan.files.length + ' فایل قابل ایندکس در این پوشه پیدا شد.'
-      : 'در این پوشه فایل قابل ایندکسی (PDF، Word، متن، کد یا عکس) پیدا نشد.';
-    if (extra.length) msg += ' نادیده گرفته‌شد: ' + extra.join('، ') + '.';
-    if (r.truncated) msg += ' فهرست به ۲۰۰۰ فایل محدود شد.';
-    statusEl.textContent = msg;
-    if (!state.folderScan.files.length) statusEl.classList.add('err');
+    const jobId = start.jobId;
+    state.folderScan.jobId = jobId;
+    if (start.maxUploadMb && state.settings) state.settings.maxUploadMb = state.settings.maxUploadMb || start.maxUploadMb;
+    while (true) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const st = await api('/api/documents/scan/' + jobId);
+      if (st.status === 'running') {
+        statusEl.textContent = 'در حال اسکن… ' + (st.dirs || 0) + ' پوشه بررسی شد، ' + (st.matched || 0) + ' فایل قابل ایندکس پیدا شد';
+        continue;
+      }
+      if (st.status === 'cancelled') {
+        statusEl.textContent = 'اسکن لغو شد (' + (st.dirs || 0) + ' پوشه بررسی شد، ' + (st.matched || 0) + ' فایل پیدا شد).';
+      } else if (st.status === 'error') {
+        throw new Error(st.error || 'خطای نامشخص');
+      } else {
+        applyScanResult(st);
+        finished = true;
+      }
+      break;
+    }
   } catch (err) {
     statusEl.textContent = 'خطا در اسکن: ' + err.message;
     statusEl.classList.add('err');
-    state.folderScan.files = [];
-    state.folderScan.selected = new Set();
+    if (!finished && !state.folderScan.files.length) {
+      state.folderScan.files = [];
+      state.folderScan.selected = new Set();
+    }
   } finally {
+    state.folderScan.scanning = false;
+    state.folderScan.jobId = null;
+    if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.disabled = false; }
+    if (progEl) progEl.hidden = true;
     btn.disabled = false;
     btn.textContent = oldLabel;
   }
   renderFolderResults();
 }
 
+function callImport(rels, projectId) {
+  const attach = Boolean(state.activeId) && Boolean($('#folder-attach')?.checked);
+  const replace = Boolean($('#folder-replace')?.checked);
+  return api('/api/documents/import', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      dir: state.folderScan.path,
+      files: rels,
+      project_id: projectId || state.activeProjectId || null,
+      conversation_id: state.activeId || null,
+      attach,
+      replace,
+    }),
+  });
+}
+
+function applyImportResult(r) {
+  const imported = r.imported || [];
+  const failed = r.failed || [];
+  for (const d of imported) {
+    state.folderScan.results[d.rel] = {
+      ok: true, replaced: Boolean(d.replaced), replacedName: d.replacedName || null,
+    };
+  }
+  for (const f of failed) {
+    state.folderScan.results[f.rel] = { ok: false, error: f.error || 'خطا', duplicate: Boolean(f.duplicate) };
+  }
+  if (r.attached) state.attachedDocs = new Set(r.attached);
+  if (imported.length) {
+    trackDocBatch(imported.map((d) => d.id));
+    for (const d of imported) state.folderScan.selected.delete(d.rel);
+  }
+  // Keep only failed files selected so the main button can retry them.
+  for (const f of failed) state.folderScan.selected.add(f.rel);
+  return { imported, failed };
+}
+
+function notifyTooBig(bytes) {
+  if (bytes <= ONE_GB) return true;
+  return confirm('حجم فایل‌های انتخاب‌شده ' + formatFileSize(bytes) +
+    ' است و از ۱ گیگابایت بیشتر است. افزودن و ایندکس همهٔ آن‌ها ممکن است زمان زیادی طول بکشد. ادامه می‌دهید؟');
+}
+
 async function importFolderSelection() {
   if (!state.folderScan.selected.size || !state.folderScan.path) return;
+  const rels = [...state.folderScan.selected];
+  if (!notifyTooBig(selectedFolderStats().bytes)) return;
   const btn = $('#folder-import');
   const statusEl = $('#folder-import-status');
-  const attach = Boolean(state.activeId) && $('#folder-attach').checked;
   btn.disabled = true;
   statusEl.classList.remove('err');
   statusEl.textContent = 'در حال افزودن فایل‌ها و شروع ایندکس…';
   try {
-    const r = await api('/api/documents/import', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        dir: state.folderScan.path,
-        files: [...state.folderScan.selected],
-        project_id: state.activeProjectId || null,
-        conversation_id: state.activeId || null,
-        attach,
-      }),
-    });
-    const imported = r.imported || [];
-    const failed = r.failed || [];
-    if (r.attached) state.attachedDocs = new Set(r.attached);
+    const r = await callImport(rels);
+    const { imported, failed } = applyImportResult(r);
+    const attach = Boolean(state.activeId) && Boolean($('#folder-attach')?.checked);
+    const replaced = imported.filter((d) => d.replaced).length;
     if (imported.length) {
-      trackDocBatch(imported.map((d) => d.id));
-      toast(imported.length + ' سند در صف ایندکس قرار گرفت' + (attach ? ' و به گفتگو اضافه شد' : ''));
-      const doneRels = new Set(imported.map((d) => d.rel));
-      state.folderScan.files = state.folderScan.files.filter((f) => !doneRels.has(f.rel));
-      state.folderScan.selected = new Set([...state.folderScan.selected].filter((rel) => !doneRels.has(rel)));
+      toast(imported.length + ' سند در صف ایندکس قرار گرفت' +
+        (replaced ? ' (' + replaced + ' جایگزین شد)' : '') +
+        (attach ? ' و به گفتگو اضافه شد' : ''));
     }
     if (failed.length) {
       statusEl.classList.add('err');
       statusEl.textContent = (imported.length ? imported.length + ' سند اضافه شد. ' : '') +
         failed.length + ' مورد خطا داشت: ' +
-        failed.slice(0, 3).map((f) => f.rel + ' (' + f.error + ')').join(' · ');
+        failed.slice(0, 3).map((f) => f.rel + ' (' + f.error + ')').join(' · ') +
+        (failed.length > 3 ? ' و ' + (failed.length - 3) + ' مورد دیگر' : '');
     } else if (imported.length) {
-      statusEl.textContent = imported.length + ' سند اضافه شد و در صف ایندکس قرار گرفت.';
+      statusEl.textContent = imported.length + ' سند اضافه شد و در صف ایندکس قرار گرفت' +
+        (replaced ? ' (' + replaced + ' جایگزین شد)' : '') + '.';
     } else {
       statusEl.classList.add('err');
       statusEl.textContent = 'هیچ فایلی اضافه نشد.';
@@ -1371,8 +1755,176 @@ async function importFolderSelection() {
     statusEl.classList.add('err');
     statusEl.textContent = 'خطا در افزودن: ' + err.message;
   } finally {
-    updateFolderSelection();
+    renderFolderResults();
   }
+}
+
+async function retryFolderFile(rel) {
+  if (!state.folderScan.path) return;
+  const statusEl = $('#folder-import-status');
+  statusEl.classList.remove('err');
+  statusEl.textContent = 'در حال تلاش دوباره برای «' + rel + '»…';
+  try {
+    const r = await callImport([rel]);
+    const { imported, failed } = applyImportResult(r);
+    if (imported.length) {
+      toast('«' + (imported[0].name || rel) + '» اضافه شد');
+      statusEl.textContent = '«' + (imported[0].name || rel) + '» اضافه شد و در صف ایندکس قرار گرفت.';
+    } else if (failed.length) {
+      statusEl.classList.add('err');
+      statusEl.textContent = failed[0].rel + ': ' + failed[0].error;
+    }
+    await loadDocs(state.activeProjectId);
+  } catch (err) {
+    statusEl.classList.add('err');
+    statusEl.textContent = 'خطا: ' + err.message;
+  }
+  renderFolderResults();
+}
+
+async function makeProjectFromFolder() {
+  if (!state.folderScan.path) {
+    const statusEl = $('#folder-scan-status');
+    statusEl.textContent = 'ابتدا یک پوشه را اسکن کنید.';
+    statusEl.classList.add('err');
+    return;
+  }
+  const baseName = state.folderScan.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'پروژه';
+  const name = prompt('نام پروژهٔ جدید (فایل‌های انتخاب‌شده در آن قرار می‌گیرند):', baseName);
+  if (!name || !name.trim()) return;
+  if (!state.folderScan.selected.size) {
+    for (const f of state.folderScan.files) {
+      if (!state.folderScan.results[f.rel]?.ok) state.folderScan.selected.add(f.rel);
+    }
+    renderFolderResults();
+  }
+  const rels = [...state.folderScan.selected];
+  if (!rels.length) { toast('فایلی برای افزودن به پروژه وجود ندارد'); return; }
+  if (!notifyTooBig(selectedFolderStats().bytes)) return;
+  const btn = $('#folder-make-project');
+  const statusEl = $('#folder-import-status');
+  if (btn) btn.disabled = true;
+  statusEl.classList.remove('err');
+  statusEl.textContent = 'در حال ساخت پروژه و افزودن فایل‌ها…';
+  try {
+    const p = await createProject(name.trim(), 'ساخته‌شده از پوشهٔ ' + state.folderScan.path);
+    const r = await callImport(rels, p.id);
+    const { imported, failed } = applyImportResult(r);
+    await loadProjects();
+    state.activeProjectId = p.id;
+    renderProjects();
+    if (state.activeId) {
+      try {
+        await api('/api/conversations/' + state.activeId, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project_id: p.id }),
+        });
+      } catch {}
+    }
+    renderConvList();
+    if (imported.length) {
+      toast(imported.length + ' سند در پروژهٔ «' + p.name + '» قرار گرفت' +
+        (failed.length ? ' (' + failed.length + ' مورد خطا)' : ''));
+    }
+    if (failed.length) {
+      statusEl.classList.add('err');
+      statusEl.textContent = imported.length + ' سند به پروژهٔ «' + p.name + '» اضافه شد؛ ' +
+        failed.length + ' مورد خطا داشت: ' + failed.slice(0, 2).map((f) => f.rel + ' (' + f.error + ')').join(' · ');
+    } else if (imported.length) {
+      statusEl.textContent = imported.length + ' سند به پروژهٔ «' + p.name + '» اضافه شد و در صف ایندکس قرار گرفت.';
+    }
+    await loadDocs(state.activeProjectId);
+    if (imported.length && !failed.length) closeFolderModal();
+  } catch (err) {
+    statusEl.classList.add('err');
+    statusEl.textContent = 'خطا در ساخت پروژه: ' + err.message;
+    if (btn) btn.disabled = false;
+  } finally {
+    if (btn) btn.disabled = false;
+    renderFolderResults();
+  }
+}
+
+/* ---------- dragging folders onto the upload area ---------- */
+
+function dataTransferEntries(dataTransfer) {
+  const items = dataTransfer && dataTransfer.items ? [...dataTransfer.items] : [];
+  const entries = [];
+  for (const it of items) {
+    if (it.kind !== 'file') continue;
+    const entry = typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null;
+    if (entry) entries.push(entry);
+  }
+  return entries;
+}
+
+function readEntryFiles(entry, trail, out, depth = 0) {
+  return new Promise((resolve) => {
+    if (!entry) { resolve(); return; }
+    if (entry.isFile) {
+      entry.file((file) => {
+        try { file._rel = trail ? trail + '/' + file.name : ''; } catch {}
+        out.push(file);
+        resolve();
+      }, () => resolve());
+    } else if (entry.isDirectory) {
+      if (depth > 10 || entry.name.startsWith('.')) { resolve(); return; }
+      const reader = entry.createReader();
+      const base = trail ? trail + '/' + entry.name : entry.name;
+      const readBatch = () => {
+        reader.readEntries(async (batch) => {
+          if (!batch.length) { resolve(); return; }
+          for (const child of batch) await readEntryFiles(child, base, out, depth + 1);
+          readBatch();
+        }, () => resolve());
+      };
+      readBatch();
+    } else {
+      resolve();
+    }
+  });
+}
+
+async function handleDocDrop(dataTransfer) {
+  if (!dataTransfer) return;
+  const entries = dataTransferEntries(dataTransfer);
+  if (!entries.length) {
+    if (dataTransfer.files && dataTransfer.files.length) uploadFiles(dataTransfer.files);
+    return;
+  }
+  // Some desktop shells expose the absolute path of a dropped entry; in that
+  // case scan it server-side. Plain browsers do not, so upload via File API.
+  const firstDir = entries.find((e) => e.isDirectory);
+  const firstPath = firstDir && typeof firstDir.path === 'string' ? firstDir.path : '';
+  const isAbs = /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(firstPath);
+  const canScan = state.isAdmin || Boolean(state.settings && state.settings.usersCanScanFolders);
+  if (entries.length === 1 && firstDir && isAbs && canScan) {
+    openFolderModal();
+    $('#folder-path').value = firstPath;
+    await scanFolder();
+    return;
+  }
+  const files = [];
+  for (const entry of entries) await readEntryFiles(entry, '', files, 0);
+  const usable = files.filter((f) => {
+    const name = f.name || '';
+    if (!name || name.startsWith('.')) return false;
+    const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+    return DROP_SUPPORTED_EXTS.has(ext);
+  });
+  if (!usable.length) { toast('فایل قابل ایندکسی در موارد رهاشده پیدا نشد'); return; }
+  const maxCount = 2000;
+  if (usable.length > maxCount) {
+    toast('بیش از ' + maxCount + ' فایل پیدا شد؛ فقط ' + maxCount + ' فایل اول آپلود می‌شود');
+  }
+  await uploadFiles(usable.slice(0, maxCount));
+}
+
+function updateScanFolderVisibility() {
+  const btn = $('#scan-folder-btn');
+  if (!btn) return;
+  const allowed = state.isAdmin || Boolean(state.settings && state.settings.usersCanScanFolders);
+  btn.hidden = !allowed;
 }
 
 /* ---------- export ---------- */
@@ -2463,6 +3015,7 @@ function switchTab(tab) {
 async function openSettings(tab = 'general') {
   $('#settings-modal').hidden = false;
   try { state.settings = await api('/api/settings'); } catch (err) { alert(err.message); return; }
+  updateScanFolderVisibility();
   switchStab(tab);
 }
 
@@ -2516,6 +3069,11 @@ function renderGeneralSettings() {
       <div class="set-field"><label>حداکثر نویسهٔ استخراج</label><input id="set-maxExtractChars" type="number" value="${s.maxExtractChars}"${dis}></div>
     </div>
     <div class="set-field">
+      <label>اسکن پوشه برای کاربران عادی</label>
+      <label class="set-check"><input id="set-usersCanScanFolders" type="checkbox" ${s.usersCanScanFolders ? 'checked' : ''}${dis}><span>کاربران غیرمدیر هم بتوانند پوشه‌های روی این رایانه را اسکن و گروهی به کتابخانه اضافه کنند (پیش‌فرض: فقط مدیر)</span></label>
+      <div class="hint">اسکن پوشه مسیرهای دلخواه روی دستگاه را می‌خواند؛ فعال کردن این گزینه فقط در شبکهٔ مورد اعتماد توصیه می‌شود. کشیدن پوشه روی کادر آپلود برای همه کاربران از طریق مرورگر ممکن است.</div>
+    </div>
+    <div class="set-field">
       <label>بازرتبه‌بندی منابع (Rerank)</label>
       <label class="set-check"><input id="set-rerankEnabled" type="checkbox" ${s.rerankEnabled ? 'checked' : ''}${dis}><span>انتخاب دقیق‌تر چانک‌های مرتبط با مدل reranker (مصرف حافظهٔ بیشتر)</span></label>
       <div class="hint">${s.rerankReady ? 'فعال و آماده' : (s.rerankEnabled ? 'در حال بارگذاری یا در دسترس نیست' : 'خاموش')}</div>
@@ -2561,6 +3119,8 @@ async function saveSettings() {
   };
   const rerankCheckbox = $('#set-rerankEnabled');
   if (rerankCheckbox) patch.rerankEnabled = rerankCheckbox.checked;
+  const scanCheckbox = $('#set-usersCanScanFolders');
+  if (scanCheckbox) patch.usersCanScanFolders = scanCheckbox.checked;
   const extraDirsEl = $('#set-extraModelDirs');
   if (extraDirsEl) patch.extraModelDirs = extraDirsEl.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
   for (const k of Object.keys(patch)) if (patch[k] === undefined) delete patch[k];
@@ -2569,6 +3129,7 @@ async function saveSettings() {
   try {
     const r = await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
     state.settings = r.settings;
+    updateScanFolderVisibility();
     if (r.rebind) {
       const h = (r.rebind.host === '0.0.0.0' || r.rebind.host === '::' || r.rebind.host === '') ? location.hostname : r.rebind.host;
       const url = `${location.protocol}//${h}:${r.rebind.port}/`;
@@ -3272,15 +3833,17 @@ function init() {
   dz.addEventListener('drop', (e) => {
     e.preventDefault();
     dz.classList.remove('drag');
-    uploadFiles(e.dataTransfer.files);
+    handleDocDrop(e.dataTransfer);
   });
 
   $('#scan-folder-btn').addEventListener('click', openFolderModal);
+  $('#retry-failed-btn').addEventListener('click', retryFailedDocuments);
   $('#folder-close').addEventListener('click', closeFolderModal);
   $('#folder-cancel').addEventListener('click', closeFolderModal);
   $('#folder-modal').addEventListener('click', (e) => { if (e.target.id === 'folder-modal') closeFolderModal(); });
   $('#folder-browse').addEventListener('click', browseDocumentFolder);
   $('#folder-scan').addEventListener('click', scanFolder);
+  $('#folder-scan-cancel').addEventListener('click', cancelFolderScan);
   $('#folder-path').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); scanFolder(); }
   });
@@ -3288,9 +3851,28 @@ function init() {
     state.folderScan.filter = e.target.value.trim().toLowerCase();
     renderFolderResults();
   });
+  $('#folder-ext-filter').addEventListener('change', (e) => {
+    state.folderScan.ext = e.target.value;
+    renderFolderResults();
+  });
+  $('#folder-size-filter').addEventListener('change', (e) => {
+    state.folderScan.size = e.target.value;
+    renderFolderResults();
+  });
+  $('#folder-date-filter').addEventListener('change', (e) => {
+    state.folderScan.date = e.target.value;
+    renderFolderResults();
+  });
+  $('#folder-sort').addEventListener('change', (e) => {
+    state.folderScan.sort = e.target.value;
+    renderFolderResults();
+  });
   $('#folder-select-all').addEventListener('click', folderSelectAll);
   $('#folder-select-none').addEventListener('click', folderSelectNone);
+  $('#folder-select-changed').addEventListener('click', folderSelectChanged);
   $('#folder-import').addEventListener('click', importFolderSelection);
+  $('#folder-make-project').addEventListener('click', makeProjectFromFolder);
+  $('#folder-replace').addEventListener('change', () => renderFolderResults());
 
   $('#shutdown').addEventListener('click', async () => {
     if (!confirm('برنامه خاموش شود؟')) return;

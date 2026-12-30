@@ -318,7 +318,9 @@ export async function search(query, docIds = null, k = null, minScore = null) {
   return scored.slice(0, k).filter((s) => s.score >= minScore);
 }
 
-export async function ingestDocument(docId, filePath, name, ext) {
+export async function ingestDocument(docId, filePath, name, ext, opts = {}) {
+  const shouldCancel = typeof opts.shouldCancel === 'function' ? opts.shouldCancel : () => false;
+  const cancelledError = () => Object.assign(new Error('cancelled'), { cancelled: true });
   const setStage = (progress, stage) => {
     try {
       db.prepare('UPDATE documents SET progress = ?, stage = ? WHERE id = ?')
@@ -327,6 +329,7 @@ export async function ingestDocument(docId, filePath, name, ext) {
   };
   try {
     const cfg = loadConfig();
+    if (shouldCancel()) throw cancelledError();
     setStage(2, 'استخراج متن');
     let text;
     let pageMap = null;
@@ -338,14 +341,19 @@ export async function ingestDocument(docId, filePath, name, ext) {
     } else {
       text = await extractText(filePath, ext);
     }
+    if (shouldCancel()) throw cancelledError();
     setStage(8, 'بخش‌بندی متن');
     const chunks = chunkText(text, CODE_EXTS.has(ext), name, ext);
     if (!chunks.length) throw new Error('متن قابل استخراجی یافت نشد');
     const pageOf = pageMap ? pageLocator(text, chunks, pageMap) : null;
     const insert = db.prepare('INSERT INTO chunks (doc_id, idx, content, embedding, page) VALUES (?, ?, ?, ?, ?)');
     for (let i = 0; i < chunks.length; i += 8) {
+      if (shouldCancel()) throw cancelledError();
       const batch = chunks.slice(i, i + 8);
       const vectors = await embedWithRetry(batch);
+      // Cancellation may have been requested while the embedding server was
+      // busy; stop before writing any more chunks so nothing half-built stays.
+      if (shouldCancel()) throw cancelledError();
       for (let j = 0; j < batch.length; j++) {
         const idx = i + j;
         insert.run(docId, idx, batch[j], Buffer.from(Float32Array.from(vectors[j]).buffer), pageOf ? pageOf(idx) : null);
@@ -355,12 +363,20 @@ export async function ingestDocument(docId, filePath, name, ext) {
       db.prepare('UPDATE documents SET chunks = ?, progress = ?, stage = ? WHERE id = ?')
         .run(done, Math.min(99, Math.round(progress)), `ایندکس بخش ${done} از ${chunks.length}`, docId);
     }
+    if (shouldCancel()) throw cancelledError();
     db.prepare("UPDATE documents SET status = 'ready', error = NULL, chunks = ?, progress = 100, stage = NULL WHERE id = ?").run(chunks.length, docId);
     invalidateVectorCache();
     // The original PDF is kept so the UI can open it at the cited page;
     // every other format is only needed for extraction.
     if (ext !== 'pdf') fs.unlink(filePath).catch(() => {});
   } catch (err) {
+    if (err && err.cancelled) {
+      // A cancelled document keeps its source file so the user can retry it.
+      try { db.prepare('DELETE FROM chunks WHERE doc_id = ?').run(docId); } catch {}
+      db.prepare("UPDATE documents SET status = 'cancelled', error = NULL, chunks = 0, progress = 0, stage = NULL WHERE id = ?").run(docId);
+      invalidateVectorCache();
+      return;
+    }
     db.prepare("UPDATE documents SET status = 'error', error = ?, stage = NULL WHERE id = ?").run(String(err.message || err).slice(0, 500), docId);
   }
 }

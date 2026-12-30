@@ -35,6 +35,10 @@ const DEFAULT_CONFIG = {
   maxDocChunks: 400,
   maxExtractChars: 2000000,
   maxUploadMb: 200,
+  // Folder scanning reads arbitrary paths on the machine running the server,
+  // so by default it is limited to administrators. An admin can opt in to
+  // let regular users scan folders too.
+  usersCanScanFolders: false,
   exportDir: 'exports',
   activeProvider: 'local',
   providers: [

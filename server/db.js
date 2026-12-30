@@ -131,6 +131,11 @@ try { db.exec('ALTER TABLE chunks ADD COLUMN page INTEGER'); } catch {}
 // Live ingestion progress (0-100) and the current stage label shown in the UI.
 try { db.exec('ALTER TABLE documents ADD COLUMN progress INTEGER DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE documents ADD COLUMN stage TEXT'); } catch {}
+// SHA-256 of the imported file, used to detect duplicate content across
+// folders/uploads, and the relative source path inside a scanned folder.
+try { db.exec('ALTER TABLE documents ADD COLUMN hash TEXT'); } catch {}
+try { db.exec('ALTER TABLE documents ADD COLUMN source_path TEXT'); } catch {}
+db.exec('CREATE INDEX IF NOT EXISTS idx_documents_user_hash ON documents(user_id, hash);');
 db.exec('CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user_id, updated_at);');
 db.exec('CREATE INDEX IF NOT EXISTS idx_documents_user ON documents(user_id, created_at);');
 db.exec('CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project_id, created_at);');
